@@ -212,7 +212,33 @@ import AppKit
         precondition(n==902 && hits==52 && !g.gaps && abs(g.total-9.7315986667)<0.000001)
         precondition(abs(f0-1612.95366)<1 && abs(f1-1007.42116)<1)
     }
+    static func resourceTests() throws {
+        let scale=CPUScale(cores:15)
+        precondition(scale.shareText(40.3)=="2.7%" && scale.shareText(100)=="6.7%")
+        precondition(scale.shareText(225)=="15.0%" && scale.shareText(1500)=="100.0%")
+        precondition(scale.shareText(0.1)=="<0.1%" && scale.shareText(0)=="0.0%")
+        precondition(CPUScale(cores:8).share(200)==25 && CPUScale(cores:0).share(40)==nil)
+        for bad in [Double.nan, .infinity,-1,1600] {precondition(scale.share(bad)==nil)}
+        let items=Sample.group("110.0 4096 /Demo.app/Contents/First\n115.0 1024 /Demo.app/Contents/Second\n40.3 223232 WindowServer\n-1 10 invalid\n")
+        let s=Sample(point:Point(data(),pressure:.normal),apps:items)
+        precondition(items.count==2 && s.cpuLeader?.count==2 && s.cpuLeader?.cpu==225)
+        precondition(s.cpuLeader?.mb==5 && s.point.cpu==6.8 && s.point.pressure == .normal)
+        for (flag,title) in [(UInt32(1),"正常"),(2,"偏高"),(4,"紧张")] {
+            let state=MemoryPressure(rawValue:flag)
+            precondition(state?.title==title)
+            let encoded=try JSONEncoder().encode(Point(data(),pressure:state))
+            let decoded=try JSONDecoder().decode(Point.self,from:encoded)
+            precondition(decoded.pressure==state)
+        }
+        precondition(MemoryPressure(rawValue:0)==nil && MemoryPressure(rawValue:3)==nil)
+        let legacy=try JSONEncoder().encode(Point(data()))
+        precondition(!String(decoding:legacy,as:UTF8.self).contains("pressure"))
+        let oldPoint=try JSONDecoder().decode(Point.self,from:legacy)
+        precondition(oldPoint.pressure==nil)
+        print("单核与整机 CPU 折算、合并进程、内存压力、未知值、旧版读取通过。")
+    }
     static func logic() throws {
+        try resourceTests()
         let folder=FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString,isDirectory:true)
         try Storage.create(folder)
         defer {try? FileManager.default.removeItem(at:folder)}
@@ -231,6 +257,7 @@ import AppKit
         feed(0,data());precondition(m.notices.isEmpty)
         for t in stride(from:5,through:30,by:5){feed(t,data())}
         precondition(m.notices.count==2 && m.events.count==2)
+        precondition(m.notices.first?.title.contains("≈ 占整机")==true)
         feed(35,data(peak:76.6))
         precondition(m.events.first?.kind=="温度" && m.events.first?.point.peak==76.6)
         feed(40,data(peak:77));precondition(m.events.count==3)
@@ -272,8 +299,12 @@ import AppKit
         for i in 0...60 {
             var d=data(peak:41.5+2*sin(Double(i)/5)+(i==33 ? 35 : 0))
             d.median=38.4+sin(Double(i)/5)
-            let items=[Item(id:"示例应用",cpu:6,mb:1200,count:2),Item(id:"渲染进程",cpu:12,mb:640,count:1)]
-            m.update(Sample(point:Point(d,at:now.addingTimeInterval(Double(5*(i-60)))),apps:items))
+            d.cpu=18.6
+            let items=[Item(id:"WindowServer",cpu:40.3,mb:218,count:1),
+                       Item(id:"示例浏览器",cpu:15.6,mb:1536,count:7),
+                       Item(id:"视频播放器",cpu:4.8,mb:640,count:2),
+                       Item(id:"文本编辑",cpu:1.2,mb:78,count:1)]
+            m.update(Sample(point:Point(d,at:now.addingTimeInterval(Double(5*(i-60))),pressure:.normal),apps:items))
         }
         m.mark("底壳中上部 · 偏暖")
         let cpu=CPUClockData(seconds:2,activeMHz:2874,performanceMHz:2346,superMHz:3930,
@@ -339,8 +370,21 @@ import AppKit
             print(try r.write(to:url).path,r.rows.count,r.status,r.complete)
             return
         }
+        if args[1]=="--history-read" {
+            let file=Storage.base.appendingPathComponent("events.json")
+            let before=try Data(contentsOf:file)
+            let events=try JSONDecoder().decode([Event].self,from:before)
+            let decoded=try JSONDecoder().decode([Event].self,from:JSONEncoder().encode(events))
+            precondition(events.map(\.id)==decoded.map(\.id))
+            print("只读历史与内存重编码通过",events.count)
+            return
+        }
         if args[1]=="--live" {
             _=Sample();Thread.sleep(forTimeInterval:2);let s=Sample(),p=s.point
+            print("内存压力",p.pressure?.title ?? "未知","核数",CPUScale.system.cores)
+            if let item=s.apps.first(where:{$0.name=="WindowServer"}) {
+                print("WindowServer 单核",fmt(item.cpu,"%"),"约占整机",CPUScale.system.shareText(item.cpu),"驻留",size(item.mb))
+            }
             print("芯片",p.peak,p.median,"读数",p.count,"CPU/GPU",p.cpu,p.gpu,"应用数",s.apps.count,"风扇",p.fans,"功耗",p.systemW,p.cpuW,p.gpuW)
             precondition(p.peak>5 && p.median>5 && p.peak>=p.median && p.cpu>=0 && p.gpu>=0 && p.fans.count==2 && p.fans.allSatisfy{$0.actual>=0&&$0.target>=0} && !s.apps.isEmpty)
             return

@@ -128,7 +128,8 @@ private final class ReadingsPanel:NSPanel {
         if button.title != title {button.title=title}
         button.setAccessibilityValue(title)
         let status=monitor.notices.first(where:{!$0.memory})?.title
-        button.toolTip=["脉温 · 芯片最高测点 "+title, status, "点击展开或收起"].compactMap{$0}.joined(separator:"\n")
+        let resources=p.map{"整机 CPU "+fmt($0.cpu,"%")+" · 内存压力 "+($0.pressure?.title ?? "未知")}
+        button.toolTip=["脉温 · 芯片最高测点 "+title, resources, status, "点击展开或收起"].compactMap{$0}.joined(separator:"\n")
     }
     @objc private func togglePanel(_ sender:Any?){
         clicked+=1
@@ -242,6 +243,10 @@ private final class ReadingsPanel:NSPanel {
                     guard isOpen,let next=monitor.sample?.point,next.at>first.at,refreshes>=2,
                           button.title.contains(MenuReading.title(next)) else {finish(13,"展开时采样或标题未更新")}
                     print("refreshed \(button.title) sample=\(next.peak) state=\(next.gpuState ?? -1)")
+                    guard let app=monitor.sample?.cpuLeader,next.cpu>=0,next.cpu<=100,
+                          CPUScale.system.share(app.cpu) != nil else {finish(18,"应用或整机 CPU 未取得有效刷新")}
+                    print("资源",CPUScale.system.cores,"核，整机 CPU",fmt(next.cpu,"%"),"首位单核",fmt(app.cpu,"%"),
+                          "占整机",CPUScale.system.shareText(app.cpu),"内存压力",next.pressure?.title ?? "未知")
                     let current=monitor.processor.reading
                     guard let t=cpu.at,let u=current.at,u>t,let data=current.cpu,
                           let mhz=current.mhz,mhz>0,data.performanceMHz>=0,data.superMHz>=0,

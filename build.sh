@@ -16,8 +16,8 @@ cat > "$out/Info.plist" <<'PLIST'
 <key>CFBundlePackageType</key><string>APPL</string>
 <key>LSUIElement</key><true/>
 <key>LSMinimumSystemVersion</key><string>14.0</string>
-<key>CFBundleShortVersionString</key><string>2.3</string>
-<key>CFBundleVersion</key><string>5</string>
+<key>CFBundleShortVersionString</key><string>2.4</string>
+<key>CFBundleVersion</key><string>6</string>
 </dict></plist>
 PLIST
 clang -isysroot "$SDKROOT" -arch arm64 -mmacosx-version-min=14 -O2 -fobjc-arc -c sensors.m -o sensors.o

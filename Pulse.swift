@@ -223,11 +223,42 @@ struct ThermalPane:View {
     }
 }
 
+struct PressureBadge:View {
+    let pressure:MemoryPressure?
+    @State private var details=false
+    private var tint:Color {
+        switch pressure {
+        case .normal:return .green
+        case .warning:return .orange
+        case .critical:return .red
+        case nil:return .secondary
+        }
+    }
+    var body:some View {
+        Button {details=true} label:{
+            HStack(spacing:4) {
+                Image(systemName:"memorychip")
+                Text("内存压力 · "+(pressure?.title ?? "未知")).foregroundStyle(.primary)
+                Image(systemName:"info.circle").font(.caption)
+            }.foregroundStyle(tint)
+        }.buttonStyle(.plain).font(.callout).help("查看内存压力和处理建议")
+            .popover(isPresented:$details){
+                VStack(alignment:.leading,spacing:8) {
+                    Text("内存压力 · "+(pressure?.title ?? "未知")).font(.headline)
+                    Text(pressure?.advice ?? "暂时无法读取系统压力。可在「活动监视器」的「内存」页核对。")
+                    Text("这里显示 macOS 报告的内存压力。即使已用内存很多，系统也可能仍有充足余量。")
+                    Text("应用的驻留内存包含共享页，多个进程可能重复计算。").foregroundStyle(.secondary)
+                }.frame(width:280,alignment:.leading).fixedSize(horizontal:false,vertical:true).padding(14)
+            }
+    }
+}
+
 struct AppsPane:View{
     @ObservedObject var monitor:Monitor
     let sample:Sample
-    @State private var sort=0
-    @State private var background=true
+    @Binding var sort:Int
+    @Binding var background:Bool
+    private let scale=CPUScale.system
     private var apps:[Item] {
         sample.apps.filter{!background || $0.id != monitor.front}
             .sorted{sort==0 ? $0.cpu>$1.cpu : $0.mb>$1.mb}
@@ -242,32 +273,43 @@ struct AppsPane:View{
                 Toggle("仅看非前台",isOn:$background).toggleStyle(.checkbox)
             }
             if sample.apps.isEmpty {Text("无法读取应用列表。")}
-            else if let warning=monitor.notices.first {
-                Text((warning.memory ? "内存提示 · " : "CPU 提醒 · ")+warning.title)
-                    .foregroundStyle(warning.memory ? Color.secondary : Color.orange).lineLimit(1)
-            } else {Text("暂无持续高占用提醒").foregroundStyle(.secondary)}
-            HStack{
+            else if let warning=monitor.notices.first(where:{$0.memory == (sort==1)}) {
+                Text("持续占用 · "+warning.title).foregroundStyle(.secondary).lineLimit(1)
+                    .truncationMode(.middle).help(warning.title)
+            } else {
+                Text(sort==0 ? scale.explanation : (sample.point.pressure?.advice ?? "暂时无法读取系统内存压力。"))
+                    .foregroundStyle(.secondary)
+            }
+            HStack(spacing:6){
                 Text("应用或进程");Spacer()
-                Text("CPU · 单核").frame(width:88,alignment:.trailing)
-                Text("驻留内存").frame(width:90,alignment:.trailing)
-            }.font(.caption).foregroundStyle(.secondary)
+                Text("单核 CPU").frame(width:74,alignment:.trailing).help("以一个核心为 100%，多线程可以超过 100%。")
+                Text("占整机 CPU").frame(width:78,alignment:.trailing).help(scale.explanation)
+                Text("驻留内存").frame(width:80,alignment:.trailing).help("进程当前驻留在物理内存中的容量，可能包含共享页。")
+            }.padding(.trailing,8).font(.caption).foregroundStyle(.secondary)
             ScrollView{
                 LazyVStack(spacing:0){
                     ForEach(apps.prefix(80)){a in
-                        HStack{
-                            Text(a.name).lineLimit(1).truncationMode(.middle)
-                            if a.count>1{Text("×\(a.count)").font(.caption).foregroundStyle(.secondary)}
-                            Spacer()
-                            Text(fmt(a.cpu,"%")).foregroundStyle(a.cpu>=50 ? Color.orange : Color.primary)
-                                .frame(width:88,alignment:.trailing)
-                            Text(size(a.mb)).frame(width:90,alignment:.trailing)
-                        }.frame(height:28).help(a.id)
+                        HStack(spacing:6){
+                            HStack(spacing:4) {
+                                Text(a.name).truncationMode(.middle)
+                                if a.count>1{Text("×\(a.count)").font(.caption).foregroundStyle(.secondary).fixedSize()}
+                            }.frame(maxWidth:.infinity,alignment:.leading)
+                            Text(fmt(a.cpu,"%")).frame(width:74,alignment:.trailing)
+                            Text(scale.shareText(a.cpu)).foregroundStyle(.teal).fontWeight(.semibold)
+                                .frame(width:78,alignment:.trailing)
+                            Text(size(a.mb)).frame(width:80,alignment:.trailing)
+                        }.lineLimit(1).frame(height:28).help(a.id)
+                            .accessibilityElement(children:.ignore)
+                            .accessibilityLabel("\(a.name)，\(a.count) 个进程，单核 CPU \(fmt(a.cpu,"%"))，约占整机 CPU \(scale.shareText(a.cpu))，驻留内存 \(size(a.mb))")
                         Divider()
                     }
-                }.padding(.trailing,5)
-            }.frame(height:192)
-            Text("非前台连续约 30 秒，单核 CPU 达 50% 或驻留内存达 2 GB 时记录。按应用合并，驻留内存可能重复计算共享页。")
+                }.padding(.trailing,8)
+            }.frame(height:174)
+            Text(sort==0
+                 ? "多核工作时单核列可超过 100%。应用占比按核数折算，采样时段与顶部整机总用量不同。"
+                 : "驻留内存含共享页，多进程相加可能重复计算。判断内存是否够用，请看顶部的「内存压力」。")
                 .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal:false,vertical:true)
+                .help("非前台连续约 30 秒，单核 CPU 达 50% 或驻留内存达 2 GB 时记录。")
         }
     }
 }
@@ -295,6 +337,7 @@ struct EventRow:View {
             }
             Text("芯片最高 "+temp(p.peak)+" · 中位 "+temp(p.median)+" · "+thermalTitles[p.heat])
             Text("整机 CPU "+fmt(p.cpu,"%")+" · GPU "+fmt(p.gpu,"%")+" · 整机 "+wattsText(p.systemW))
+            if let pressure=p.pressure {Text("内存压力 · "+pressure.title+" · 已用 "+fmt(p.used," GB"))}
             ForEach(p.fans.indices,id:\.self) { index in
                 let fan=p.fans[index]
                 Text("风扇 \(index+1)　实测 \(rpm(fan.actual)) / 目标 \(rpm(fan.target)) RPM")
@@ -451,6 +494,8 @@ struct Panel:View {
     @ObservedObject var monitor:Monitor
     @ObservedObject var job:Inspection
     @State var pane:Pane = .heat
+    @State private var background=true
+    @State private var appSort=0
     var onClose:(()->Void)? = nil
     private var availableHeight:CGFloat {
         let h=(NSScreen.main?.visibleFrame.height ?? 800)-72
@@ -465,13 +510,15 @@ struct Panel:View {
         .monospacedDigit()
     }
     var bodyContent:some View {
-        VStack(alignment:.leading,spacing:12){
+        VStack(alignment:.leading,spacing:10){
             if let s=monitor.sample {
                 let p=s.point
                 HStack {
                     Label("脉温",systemImage:"waveform.path.ecg").font(.title2.bold())
                     Spacer()
-                    Label("系统热状态 · "+thermalTitles[p.heat],systemImage:p.heat==0 ? "checkmark.circle.fill":"thermometer.medium")
+                    PressureBadge(pressure:p.pressure)
+                    Divider().frame(height:14)
+                    Label("热状态 · "+thermalTitles[p.heat],systemImage:p.heat==0 ? "checkmark.circle.fill":"thermometer.medium")
                         .font(.callout).foregroundStyle(p.heat>0 ? Color.orange : .green)
                     if let close=onClose {
                         Button(action:close){ Image(systemName:"xmark.circle.fill").foregroundStyle(.secondary) }
@@ -495,10 +542,31 @@ struct Panel:View {
                 }
                 HStack(spacing:7){
                     Stat("芯片最高测点",temp(p.peak),.orange)
-                    Stat("整机 CPU",fmt(p.cpu,"%"),.teal)
+                    Stat("整机 CPU · \(CPUScale.system.cores) 核",fmt(p.cpu,"%"),.teal)
+                        .help("所有核心合计的忙碌时间占比，100% 表示全部用满。")
                     Stat("GPU 瞬时",fmt(p.gpu,"%",digits:0),.blue)
                     Stat("内存 / \(ProcessInfo.processInfo.physicalMemory>>30) GB",fmt(p.used," GB"),.indigo)
                 }
+                Button {
+                    appSort=0
+                    background=false
+                    pane = .apps
+                } label:{
+                    HStack(spacing:6) {
+                        Text("CPU 占用最高").foregroundStyle(.secondary).fixedSize()
+                        if let item=s.cpuLeader {
+                            Text(item.name).fontWeight(.medium).truncationMode(.middle)
+                            Spacer(minLength:4)
+                            Text("单核 "+fmt(item.cpu,"%")).fixedSize()
+                            Text("≈ 占整机 "+CPUScale.system.shareText(item.cpu)).fontWeight(.semibold)
+                                .foregroundStyle(.teal).fixedSize()
+                        } else {
+                            Spacer()
+                            Text("应用数据暂不可用").foregroundStyle(.secondary)
+                        }
+                        Image(systemName:"chevron.right").font(.caption).foregroundStyle(.secondary)
+                    }.lineLimit(1).font(.callout).contentShape(Rectangle())
+                }.buttonStyle(.plain).help("查看所有应用，包括前台应用。"+CPUScale.system.explanation)
                 VStack(spacing:6){
                     ClockReadout(tracker:monitor.processor)
                     ClockReadout(tracker:monitor.graphics)
@@ -509,7 +577,7 @@ struct Panel:View {
                 Group {
                     switch pane {
                     case .heat:ThermalPane(monitor:monitor,p:p)
-                    case .apps:AppsPane(monitor:monitor,sample:s)
+                    case .apps:AppsPane(monitor:monitor,sample:s,sort:$appSort,background:$background)
                     case .events:EventsPane(monitor:monitor)
                     case .check:CheckPane(job:job,point:p)
                     }

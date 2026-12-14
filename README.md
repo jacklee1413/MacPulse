@@ -4,7 +4,7 @@
 
 English · [简体中文](README.zh-CN.md) · [Model support](docs/compatibility.md) · [Port it with Codex](CONTRIBUTING.md) · [MIT](LICENSE)
 
-![MacPulse 2.3 on macOS, with a Chinese-language demo of fan RPM, chip sensors and CPU and GPU clocks](assets/hero-en.png)
+![MacPulse 2.4 on macOS, with a Chinese-language demo of fan RPM, chip sensors and CPU and GPU clocks](assets/hero-en.png)
 
 ## My used Mac hit 76.6°C. Should I return it?
 
@@ -22,9 +22,15 @@ The retest showed **9.73 seconds** of thermal-management activity in ten mixed-l
 
 MacPulse runs locally. Using the app does not require an AI subscription.
 
+## Does WindowServer use 40% of my Mac?
+
+In the 2.4 demo, WindowServer shows **40.3% of one core**. On a 15-core Mac that is **about 2.7% of total CPU capacity**. The top card reads **18.6%** across all apps and system activity. The **218 MB** in the last column is resident memory.
+
+Click **内存压力** (memory pressure) for advice. The badge reads **正常** (normal), **偏高** (elevated), **紧张** (critical) or **未知** (unavailable). The screenshots use simulated data. [See the app list](assets/apps.png) · [How this is measured](docs/compatibility.md)
+
 ## Try it
 
-MacPulse 2.3 is a **source release** with a Simplified Chinese interface. The English guide below explains the controls. It targets macOS 14+ on arm64. Sensor support has been verified on **one M5 Pro MacBook Pro**. Check your model before relying on a reading.
+MacPulse 2.4 is a **source release** with a Simplified Chinese interface. The English guide below explains the controls. It targets macOS 14+ on arm64. Sensor support has been verified on **one M5 Pro MacBook Pro**. Check your model before relying on a reading.
 
 You need Git, Python 3.9+ and Apple's Command Line Tools with a compatible Swift compiler and SDK. Run `xcode-select --install` if you need the tools. Then run these commands in Terminal.
 
@@ -42,7 +48,7 @@ The script builds in a temporary directory and verifies the local ad hoc signatu
 | Panel | What to look for |
 |---|---|
 | 散热 · Cooling | Click the menu bar temperature. Compare actual **实测** and requested **目标** fan RPM. Check thermal state, temperatures and the trend after stopping work. |
-| 应用 · Apps | CPU and memory grouped by app. Per-app CPU uses one core as 100%. The top CPU percentage covers the whole machine. |
+| 应用 · Apps | Read one-core CPU, estimated share of total CPU capacity and resident memory side by side. Click the top CPU app to include the foreground app in the list. |
 | 记录 · Events | Open an event for its duration, temperatures and nearby fan readings. A nearby app alert alone cannot identify the heat source. |
 | 验机 · Tests | Optional 40-minute thermal run and 30-minute GPU comparison. The reports are local HTML and CSV files. **Start with normal use.** |
 

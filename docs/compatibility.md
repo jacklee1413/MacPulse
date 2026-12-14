@@ -19,6 +19,16 @@
 - One segment groups adjacent positive windows. Session totals restart when the app restarts. Missing windows and sleep do not count. 限频事件按相邻非零区间分段，本次累计在重启应用后清零。波形、事件和测试报告采用不同采样周期。
 - The source release uses the identifier `org.macpulse.monitor`. Developer builds may use other identifiers. 该版本使用独立本地数据目录，不会迁移其他版本的记录。
 
+## CPU shares and memory pressure · 应用占用和内存压力
+
+Each app combines its processes. **单核 CPU** is the sum of their `ps %cpu` values, where a busy core counts as 100%. **占整机 CPU** divides that sum by the machine’s logical CPU count. It estimates CPU time as a share of capacity, with no adjustment for core speed or power. The top **整机 CPU** card independently measures non-idle ticks between host samples. The sample windows differ, so the columns need not sum to the top card.
+
+应用内多个进程先合并再折算。单核列可超过 100%，占整机列按逻辑核数折算 CPU 时间，不代表性能或功耗。顶部整机 CPU 来自相邻两次系统计数的非空闲比例，采样时段不同，无法用表格精确反推。正数不足 0.1% 时折算列显示小于 0.1%。
+
+The pressure badge reads the [XNU system pressure flag](https://github.com/apple-oss-distributions/xnu/blob/main/bsd/kern/kern_memorystatus_notify.c) through `kern.memorystatus_vm_pressure_level`. A failed read or unfamiliar flag displays unknown. The kernel interface may change. Resident memory can include shared pages more than once. The badge reports a level, not a copy of the Activity Monitor graph.
+
+内存压力来自系统报告的状态，未按已用内存比例猜测。接口不可用或返回未知值时显示「未知」。驻留内存相加可能重复计算共享页。要看趋势，请打开[活动监视器的内存页](https://support.apple.com/zh-cn/guide/activity-monitor/-actmntr1004/mac)。旧事件没有压力字段，保留原有内容。
+
 ## Reproduce locally · 本机检查
 
 Run `python3 -B build.py --compat` twice while awake. It reads model, chip, OS and sensor availability. “reported” only means that a value passed the current checks. It does not prove measurement accuracy or show that a throttle occurred. No app inventory or user identity appears in this summary.

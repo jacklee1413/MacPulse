@@ -1,5 +1,6 @@
 import Foundation
 import AppKit
+import Darwin
 
 let thermalTitles = ["正常", "轻度升温", "较高", "严重"]
 func fmt(_ x: Double, _ unit: String = "", digits: Int = 1) -> String {
@@ -10,6 +11,48 @@ func size(_ x:Double) -> String { x >= 1024 ? fmt(x/1024," GB") : fmt(x," MB",di
 func rpm(_ x: Double) -> String { fmt(x, digits: 0) }
 func temp(_ x: Double) -> String { x > 0 ? fmt(x,"°C") : "—" }
 func wattsText(_ x: Double) -> String { x > 0 ? fmt(x," W", digits:x < 1 ? 2 : 1) : "—" }
+
+// ps reports CPU time relative to one logical core, including across threads.
+// Keep this conversion separate from the measured system-wide tick delta.
+struct CPUScale {
+    let cores:Int
+    static let system=CPUScale(cores:ProcessInfo.processInfo.processorCount)
+    func share(_ single:Double) -> Double? {
+        guard cores>0, single.isFinite, single>=0 else {return nil}
+        let percent=single/Double(cores)
+        return percent<=100 ? percent:nil
+    }
+    func shareText(_ single:Double) -> String {
+        guard let value=share(single) else {return "—"}
+        return value>0 && value<0.1 ? "<0.1%":fmt(value,"%")
+    }
+    var explanation:String {
+        guard cores>0 else {return "单核 100% 表示用满一个核心，整机占比暂不可用。"}
+        return "单核 100% 表示用满 1 核，约占这台 \(cores) 核 Mac 的 \(shareText(100))。"
+    }
+}
+
+// XNU exports a dispatch pressure flag, not a percentage of allocated RAM.
+enum MemoryPressure:UInt32,Codable {
+    case normal=1, warning=2, critical=4
+    static func read() -> Self? {
+        var level:UInt32=0
+        var bytes=MemoryLayout.size(ofValue:level)
+        guard sysctlbyname("kern.memorystatus_vm_pressure_level",&level,&bytes,nil,0)==0,
+              bytes==MemoryLayout<UInt32>.size else {return nil}
+        return Self(rawValue:level)
+    }
+    var title:String {
+        switch self {case .normal:return "正常";case .warning:return "偏高";case .critical:return "紧张"}
+    }
+    var advice:String {
+        switch self {
+        case .normal:return "内存够用，无需清理。"
+        case .warning:return "可以关闭暂时不用的标签页或应用。"
+        case .critical:return "请先保存工作，再退出不需要的应用。"
+        }
+    }
+}
 
 struct FanValue: Equatable {
     let actual, target: Double
@@ -29,11 +72,14 @@ struct Point: Identifiable, Codable {
     // Optional so saved 2.0 events remain readable.
     let cpuPeak, gpuPeak: Double?
     let gpuState: Int?
+    let pressure: MemoryPressure?
     var id: Date { at }
     var fans: [FanValue] {
         Array([FanValue(actual:rpm1,target:target1),FanValue(actual:rpm2,target:target2)].prefix(max(0,fanCount)))
     }
-    init(_ value: PulseData, at date: Date = Date()) {
+    static func capture() -> Point { Point(pulseSample(),pressure:MemoryPressure.read()) }
+    init(_ value: PulseData, at date: Date = Date(),pressure:MemoryPressure? = nil) {
+        self.pressure=pressure
         at=date;peak=value.peak;median=value.median;cpu=value.cpu;gpu=value.gpu;used=value.ramGB
         systemW=value.systemW;cpuW=value.cpuW;gpuW=value.gpuW
         rpm1=value.rpm1;rpm2=value.rpm2;target1=value.target1;target2=value.target2
@@ -57,9 +103,10 @@ struct Item: Identifiable {
 struct Sample {
     let point: Point
     let apps: [Item]
+    var cpuLeader:Item? {apps.max(by:{$0.cpu<$1.cpu})}
     init(point: Point,apps: [Item]) { self.point=point; self.apps=apps }
     init() {
-        point=Point(pulseSample())
+        point=Point.capture()
         apps=Self.processes()
     }
     static func processes() -> [Item] {
@@ -77,7 +124,8 @@ struct Sample {
         var grouped=[String:Item]()
         for line in text.split(separator:"\n") {
             let f=line.split(maxSplits:2,whereSeparator:{$0.isWhitespace})
-            guard f.count==3,let cpu=Double(f[0]),cpu.isFinite,let kb=Double(f[1]),kb.isFinite else {continue}
+            guard f.count==3,let cpu=Double(f[0]),cpu.isFinite,cpu>=0,
+                  let kb=Double(f[1]),kb.isFinite,kb>=0 else {continue}
             let path=String(f[2]).trimmingCharacters(in:.whitespaces)
             let key=path.range(of:".app/").map{String(path[..<path.index(before:$0.upperBound)])} ?? path
             let id=path.hasSuffix("/Helpers/CheckEngine") ? "脉温验机" : key
@@ -176,14 +224,15 @@ final class Monitor: ObservableObject {
                     guard let self else {return}
                     self.collecting=false
                     self.latestApps=(at,items)
-                    if let s=self.sample, s.apps.isEmpty, abs(s.point.at.timeIntervalSince(at))<2 {
+                    // Replace the previous list even when the new ps sample finishes second.
+                    if let s=self.sample, abs(s.point.at.timeIntervalSince(at))<2 {
                         self.sample=Sample(point:s.point,apps:items)
                     }
                 }
             }
         }
         sampler.async { [weak self] in
-            let point=Point(pulseSample())
+            let point=Point.capture()
             DispatchQueue.main.async { [weak self] in
                 guard let self else {return}
                 let active=NSWorkspace.shared.frontmostApplication
@@ -237,8 +286,7 @@ final class Monitor: ObservableObject {
         if checkpoint && limitsDirty {saveEvents()}
     }
     private func leader(_ s:Sample) -> String {
-        let top=s.apps.max(by:{$0.cpu<$1.cpu})
-        return top.map{"\($0.name) \(fmt($0.cpu,"%"))"} ?? "—"
+        s.cpuLeader.map{"\($0.name) \(fmt($0.cpu,"%"))"} ?? "—"
     }
     private func record(_ kind:String,_ label:String,_ s:Sample) {
         events.insert(Event(kind:kind,title:label,point:s.point,lead:leader(s)),at:0)
@@ -265,7 +313,7 @@ final class Monitor: ObservableObject {
                 let key=a.id+"·"+kind,start=since[key] ?? now
                 next[key]=start
                 if now.timeIntervalSince(start)>=29.5 {
-                    let label=a.name+" · "+(kind=="CPU" ? "单核 "+fmt(a.cpu,"%") : "驻留 "+size(a.mb))
+                    let label=a.name+" · "+(kind=="CPU" ? "单核 "+fmt(a.cpu,"%")+" ≈ 占整机 "+CPUScale.system.shareText(a.cpu) : "驻留 "+size(a.mb))
                     ns.append(.init(id:key,title:label,memory:kind=="内存"))
                     if !existing.contains(key){record(kind,label,s)}
                 }
