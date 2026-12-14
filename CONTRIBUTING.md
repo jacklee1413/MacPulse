@@ -12,11 +12,15 @@ A useful first contribution is a single verified missing field. You do not need 
 
 ## A prompt for Codex or ChatGPT
 
+I used GPT‑6.3 Astra in Codex for this project. If your model picker offers it, select it and paste the prompt below. The workflow also works with other coding assistants. Verify the result on your own hardware.
+
 Open the source directory in Codex or attach only relevant public files in ChatGPT. Review the changes before running them. Never paste passwords, unrelated projects or raw system logs.
 
 > I want to add support for my Apple silicon Mac in MacPulse. Here is my reviewed output from python3 -B build.py --compat. Start by explaining the missing fields. Inspect Compatibility.m, sensors.m, CPUClock.m, GPUClock.m and ClockActivity.swift. Identify the smallest read-only check that can verify channel names, units and state mapping on this model. Keep unsupported readings unknown. Never infer thermal throttling from low frequency. Do not enable load tests on fanless machines, change fan control, install privileged helpers or upload logs. Add tests for idle, absent counters, invalid time windows and overlapping signals. Run the isolated tests, list all changed files and separate findings from assumptions. Give me a small patch and a bilingual pull request summary.
 
 ## 可直接使用的中文提示词
+
+我在 Codex 里用过 GPT‑6.3 Astra。如果模型列表提供该选项，可以选中后粘贴下面的提示词。其他编程助手也可使用这份提示词，最终仍需实机复查。
 
 用 Codex 打开仓库，或在 ChatGPT 中只提供相关开源文件和检查过的摘要。先看补丁，再运行。不要贴密码、其他项目或原始系统日志。
 

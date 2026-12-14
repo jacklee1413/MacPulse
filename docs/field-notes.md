@@ -28,3 +28,20 @@ The test sampled 1,201 times, roughly every two seconds. It ran on external powe
 2. Do one familiar task. If fan targets rise, compare requested and measured speeds. 正常做一次熟悉的工作。如果目标转速上升，观察实测是否跟随。
 3. Stop that task and compare the trend over the next ten minutes. Repeat under similar conditions if necessary. 停下任务，看接下来十分钟的变化，必要时用相似条件复测。
 4. Persistent unexpected shutdowns or abnormal fan behaviour warrant a professional check. 如果反复意外关机或风扇表现异常，及时联系卖家或 Apple 支持，不要因为一次测试延误退换。
+
+<a id="gpu"></a>
+## Did GPU performance fall by 16.8%? · GPU 慢了 16.8%，是热降频吗？
+
+In the first 40-minute run, mixed-load throughput went from 1,038.7 to 863.7 batches/s. That log did not contain GPU frequency. Using GPT‑6.3 Astra in Codex, I added timing and compared a later 30-minute run with a separate hardware clock trace. The screen stayed on in the later test. The tests used different workload controls, so compare the **first and last minute within each run**. A difference between runs cannot establish the cause of the original change.
+
+首次 40 分钟测试里，混合阶段每秒完成批次从 1,038.7 降至 863.7，未直接记录 GPU 频率。后来在 Codex 里用 GPT‑6.3 Astra 完善计时，另做屏幕常亮的 30 分钟复测，用系统工具交叉核对频率。两轮负载控制不同，只在各自轮次内比较首末分钟。
+
+| 10 min mixed / 混合阶段 | First minute / 首分钟 | Last minute / 末分钟 |
+|---|---:|---:|
+| Original throughput / 首轮批次每秒 | 1,038.7 | 863.7 |
+| Retest throughput / 复测批次每秒 | 782.7 | 779.4 |
+| Retest GPU active clock / 复测硬件活跃均频 | 1,004.0 MHz | 1,008.6 MHz |
+
+During the retest the thermal counter registered 9.73 s out of 600 s, spread across multiple windows. The throughput change was −0.42%. That covers this workload and this machine only. Neither run determines the cause of the first slowdown or rules out intermittent faults.
+
+复测的混合阶段持续 600 秒，GPU 热管理档位分散在多个采样区间内，合计 9.73 秒。复测首末分钟处理速度变化为 −0.42%。这些数字不能解释首轮下降的全部原因，也不能排除间歇性故障。

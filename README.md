@@ -8,11 +8,19 @@ English · [简体中文](README.zh-CN.md) · [Model support](docs/compatibility
 
 ## My used Mac hit 76.6°C. Should I return it?
 
-I had a few days left to decide. The keyboard felt warm. A menu bar number told me how hot one chip sensor was, but it couldn't tell me whether the fans were keeping up. I built MacPulse with OpenAI Codex to see what happened **before, during and after a workload**.
+I had a few days left to decide. The keyboard felt warm. A menu bar number told me how hot one chip sensor was, but it couldn't tell me whether the fans were keeping up. I used [GPT‑6.3 Astra](https://openai.com/index/introducing-gpt-6-3-astra/) in OpenAI Codex to build MacPulse to see what happened **before, during and after a workload**.
 
 On one M5 Pro, both fans started within four seconds of the first nonzero target I sampled. After ten minutes of recovery, the final minute averaged **39.45°C**, just **0.80°C above baseline**. One observation on one laptop. Your Mac may behave differently.
 
 [See the measurements, caveats and how to repeat the comparison](docs/field-notes.md)
+
+## What did GPT‑6.3 Astra help me test?
+
+A mixed workload lost **16.8%** of its throughput from the first minute to the last. My first log had no hardware frequency data. I worked with Codex to separate time on the GPU from other delays, check actual clocks in a second run and bring live frequency estimates into the menu.
+
+The retest showed **9.73 seconds** of thermal-management activity in ten mixed-load minutes. The earlier slowdown did not repeat. [Read the two-run comparison](docs/field-notes.md#gpu) · [Watch the first demo in Chinese](https://youtube.com/shorts/6E707-jrAjU) · [English launch clip](https://x.com/JackLee688/status/2132606528133955901)
+
+MacPulse runs locally. Using the app does not require an AI subscription.
 
 ## Try it
 
