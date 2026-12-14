@@ -1,0 +1,282 @@
+import AppKit
+import SwiftUI
+import Combine
+import ServiceManagement
+
+enum MenuReading {
+    static func title(_ p: Point?, now: Date = Date()) -> String {
+        guard let p else { return "…°C" }
+        guard abs(now.timeIntervalSince(p.at)) < 16, p.peak.isFinite, p.peak>0 else {return "—°C"}
+        return fmt(p.peak,"°C",digits:0)
+    }
+}
+
+@MainActor final class LoginSettings: ObservableObject {
+    static let shared=LoginSettings()
+    @Published private(set) var enabled=false
+    @Published private(set) var needsApproval=false
+    @Published private(set) var message=""
+    private init() {refresh()}
+    func refresh(){
+        guard Bundle.main.bundleIdentifier=="org.macpulse.monitor" else {return}
+        let status=SMAppService.mainApp.status
+        enabled=status == .enabled
+        needsApproval=status == .requiresApproval
+    }
+    func set(_ value:Bool){
+        message=""
+        refresh()
+        if value == enabled && !needsApproval {return}
+        do {
+            if value {try SMAppService.mainApp.register()}
+            else {try SMAppService.mainApp.unregister()}
+        } catch {message=error.localizedDescription}
+        refresh()
+        if needsApproval {message="需要在系统设置的登录项中允许脉温。"}
+        else if enabled == value {message=""}
+    }
+}
+
+struct LoginControl: View {
+    @ObservedObject private var login=LoginSettings.shared
+    var body:some View {
+        if login.needsApproval {
+            Button("允许登录项"){SMAppService.openSystemSettingsLoginItems()}
+        } else {
+            Toggle("登录自启",isOn:Binding(get:{login.enabled},set:{login.set($0)}))
+                .toggleStyle(.checkbox)
+                .help("登录 macOS 后在菜单栏显示温度，不会自动开始验机。")
+        }
+        if !login.message.isEmpty {
+            Image(systemName:"exclamationmark.triangle.fill").foregroundStyle(.orange).help(login.message)
+        }
+    }
+}
+
+// A real NSStatusBarButton owns the click target, independently of SwiftUI view updates.
+private final class ReadingsPanel:NSPanel {
+    override var canBecomeKey:Bool {true}
+    override func cancelOperation(_ sender:Any?){orderOut(nil)}
+}
+
+@MainActor final class MenuController:NSObject,NSApplicationDelegate,NSWindowDelegate {
+    private let testing=CommandLine.arguments.contains("--verify-menu")
+    private lazy var monitor=Monitor(folder:testing ? nil:Storage.base)
+    private lazy var job=Inspection()
+    private var item:NSStatusItem!
+    private var panel:ReadingsPanel?
+    private var subscriptions=Set<AnyCancellable>()
+    private var freshness:Timer?
+    private var loginLaunch=false
+    private var refreshes=0
+    private var clicked=0
+    private var isOpen:Bool {panel?.isVisible == true}
+
+    func applicationWillFinishLaunching(_ notification:Notification) {
+        let event=NSAppleEventManager.shared().currentAppleEvent
+        loginLaunch=event?.paramDescriptor(forKeyword:AEKeyword(keyAEPropData))?.enumCodeValue == OSType(keyAELaunchedAsLogInItem)
+    }
+    func applicationDidFinishLaunching(_ notification:Notification){
+        let args=CommandLine.arguments
+        if args.contains("--enable-login"){LoginSettings.shared.set(true)}
+        if args.contains("--check-login") {
+            let settings=LoginSettings.shared
+            print("enabled=\(settings.enabled) approval=\(settings.needsApproval) \(settings.message)")
+            fflush(stdout)
+            NSApp.terminate(nil);return
+        }
+        item=NSStatusBar.system.statusItem(withLength:NSStatusItem.variableLength)
+        if let button=item.button {
+            button.target=self
+            button.action=#selector(togglePanel(_:))
+            button.sendAction(on:[.leftMouseUp,.rightMouseUp])
+            button.font=NSFont.monospacedDigitSystemFont(ofSize:13,weight:.medium)
+            button.setAccessibilityLabel("脉温 · 展开或收起散热面板")
+            button.isEnabled=true
+        }
+        item.isVisible=true
+        refreshButton()
+        monitor.$sample.receive(on:RunLoop.main).sink { [weak self] value in
+            guard let self else {return}
+            if value != nil {self.refreshes+=1}
+            self.refreshButton()
+        }.store(in:&subscriptions)
+        job.$active.receive(on:RunLoop.main).sink { [weak self] _ in self?.refreshButton() }.store(in:&subscriptions)
+        let t=Timer(timeInterval:5,repeats:true){ [weak self] _ in
+            Task { @MainActor in self?.refreshButton() }
+        }
+        freshness=t
+        RunLoop.main.add(t,forMode:.common)
+        NSWorkspace.shared.notificationCenter.addObserver(self,selector:#selector(woke),
+            name:NSWorkspace.didWakeNotification,object:nil)
+        if testing {verifyInteraction();return}
+        if !loginLaunch && !args.contains("--background") {
+            DispatchQueue.main.async { [weak self] in self?.showPanel() }
+        }
+    }
+    @objc private func woke(){
+        refreshButton()
+        monitor.processor.restart()
+        monitor.graphics.restart()
+        monitor.tick()
+    }
+    private func refreshButton(){
+        guard let button=item?.button else {return}
+        let p=monitor.sample?.point
+        let warning=(p?.heat ?? 0)>=2 || !monitor.fanWarnings.isEmpty
+        let title=(job.active ? "◉ " : "")+(warning ? "⚠︎ " : "")+MenuReading.title(p)
+        if button.title != title {button.title=title}
+        button.setAccessibilityValue(title)
+        let status=monitor.notices.first(where:{!$0.memory})?.title
+        button.toolTip=["脉温 · 芯片最高测点 "+title, status, "点击展开或收起"].compactMap{$0}.joined(separator:"\n")
+    }
+    @objc private func togglePanel(_ sender:Any?){
+        clicked+=1
+        if isOpen {panel?.orderOut(nil)}
+        else {showPanel()}
+    }
+    private func createPanel()->ReadingsPanel {
+        let p=ReadingsPanel(contentRect:NSRect(x:0,y:0,width:478,height:550),
+                            styleMask:[.borderless],backing:.buffered,defer:false)
+        p.title="脉温"
+        p.delegate=self
+        p.level = .floating
+        p.isReleasedWhenClosed=false
+        p.isMovableByWindowBackground=true
+        p.isOpaque=false
+        p.backgroundColor = .clear
+        p.hasShadow=true
+        p.hidesOnDeactivate=false
+        p.collectionBehavior=[.moveToActiveSpace,.fullScreenAuxiliary]
+        let root=Panel(monitor:monitor,job:job,onClose:{ [weak self] in self?.panel?.orderOut(nil) })
+            .frame(maxHeight:.infinity,alignment:.top)
+            .background(Color(nsColor:.windowBackgroundColor),in:RoundedRectangle(cornerRadius:16))
+            .clipShape(RoundedRectangle(cornerRadius:16))
+        let host=NSHostingView(rootView:root)
+        host.sizingOptions=[]
+        p.contentView=host
+        return p
+    }
+    private func showPanel(){
+        LoginSettings.shared.refresh()
+        monitor.processor.refreshIfStale()
+        monitor.graphics.refreshIfStale()
+        let p=panel ?? createPanel()
+        panel=p
+        let anchor=item.button?.window
+        let screen=anchor?.screen ?? NSScreen.main
+        let bounds=screen?.visibleFrame ?? NSRect(x:0,y:0,width:1024,height:720)
+        let h=min(job.active ? 760.0:708.0,max(320.0,bounds.height-30))
+        let w:CGFloat=478
+        let hasAnchor=anchor.map { win in
+            win.isVisible && (screen?.frame.intersects(win.frame) ?? false)
+        } ?? false
+        let center=hasAnchor ? (anchor?.frame.midX ?? bounds.midX) : bounds.midX
+        let x=max(bounds.minX+6,min(center-w/2,bounds.maxX-w-6))
+        let top=hasAnchor ? bounds.maxY-6 : bounds.midY+h/2
+        p.setFrame(NSRect(x:x,y:top-h,width:w,height:h).integral,display:true)
+        if let point=monitor.sample?.point,Date().timeIntervalSince(point.at)>8 { monitor.tick() }
+        NSApp.activate()
+        p.makeKeyAndOrderFront(nil)
+        p.orderFrontRegardless()
+    }
+    func applicationShouldHandleReopen(_ sender:NSApplication,hasVisibleWindows flag:Bool)->Bool{
+        if item != nil {showPanel()}
+        return true
+    }
+    func windowDidResignKey(_ notification:Notification) {
+        if testing {print("panel resigned key",isOpen,NSApp.isActive)}
+        // Do not close underneath the confirmation sheet or the diagnostics popover.
+        guard let window=panel,window.attachedSheet==nil else {return}
+        if let bar=item.button?.window,bar.frame.contains(NSEvent.mouseLocation) {return}
+        DispatchQueue.main.async { [weak self] in
+            guard let p=self?.panel,!p.isKeyWindow,p.attachedSheet==nil,NSApp.keyWindow==nil else {return}
+            p.orderOut(nil)
+        }
+    }
+    func applicationShouldTerminateAfterLastWindowClosed(_ sender:NSApplication)->Bool{false}
+    func applicationWillTerminate(_ notification:Notification) {
+        guard let item else {return}
+        freshness?.invalidate()
+        NSWorkspace.shared.notificationCenter.removeObserver(self)
+        job.quitSafely()
+        monitor.flush()
+        NSStatusBar.system.removeStatusItem(item)
+    }
+
+    // Diagnostic only. Exercise the actual AppKit target and window without AX permission.
+    private func verifyInteraction(){
+        Task { @MainActor in
+            func finish(_ code:Int32,_ message:String) -> Never {
+                print(message)
+                fflush(stdout)
+                exit(code)
+            }
+            try? await Task.sleep(nanoseconds:2_700_000_000)
+            guard let button=item.button,let win=button.window,let first=monitor.sample?.point else {
+                finish(10,"未创建状态按钮或没有采样")
+            }
+            print("title=\(button.title) sample=\(first.peak) bar=\(win.frame) visible=\(win.isVisible) item=\(item.isVisible) screen=\(win.screen != nil)")
+            guard item.isVisible,button.isEnabled,button.frame.width>20,first.peak>0,
+                  button.title.contains(MenuReading.title(first)) else {finish(11,"菜单温度不匹配")}
+            let gpu=monitor.graphics.reading,cpu=monitor.processor.reading
+            print("GPU before click",gpu.frequency,gpu.status,gpu.totalText)
+            for i in 1...2 {
+                button.performClick(nil)
+                try? await Task.sleep(nanoseconds:450_000_000)
+                guard isOpen,let p=panel,let view=p.contentView,p.screen != nil,view.bounds.height>=300 else {
+                    finish(12,"面板未能显示")
+                }
+                print("open \(i) window=\(p.frame) view=\(view.bounds) visible=\(p.isVisible)")
+                if i==1 {
+                    // Wait for both independent samplers and Combine's main-loop delivery.
+                    for _ in 0..<36 {
+                        try? await Task.sleep(nanoseconds:200_000_000)
+                        if !isOpen {break}
+                        if let recent=monitor.sample?.point,recent.at>first.at,refreshes>=2,
+                           button.title.contains(MenuReading.title(recent)),
+                           monitor.graphics.reading.observed>gpu.observed+3,
+                           monitor.processor.reading.observed>cpu.observed+3 {break}
+                    }
+                    print("refresh check visible=\(isOpen) key=\(p.isKeyWindow) active=\(NSApp.isActive) count=\(refreshes) title=\(button.title) expected=\(MenuReading.title(monitor.sample?.point)) age=\(monitor.sample?.point.at.timeIntervalSince(first.at) ?? -1) gpu=\(monitor.graphics.reading.observed)")
+                    guard isOpen,let next=monitor.sample?.point,next.at>first.at,refreshes>=2,
+                          button.title.contains(MenuReading.title(next)) else {finish(13,"展开时采样或标题未更新")}
+                    print("refreshed \(button.title) sample=\(next.peak) state=\(next.gpuState ?? -1)")
+                    let current=monitor.processor.reading
+                    guard let t=cpu.at,let u=current.at,u>t,let data=current.cpu,
+                          let mhz=current.mhz,mhz>0,data.performanceMHz>=0,data.superMHz>=0,
+                          data.performanceCores+data.superCores==ProcessInfo.processInfo.processorCount,
+                          current.limited != nil,current.total>=cpu.total,
+                          current.observed>cpu.observed+3 else {finish(17,"CPU 未取得有效刷新")}
+                    print("CPU OK",current.frequency,current.status,current.latestText,current.totalText,
+                          "P",data.performanceCores,data.performanceMHz,"S",data.superCores,data.superMHz,
+                          "observed",current.observed)
+                    let live=monitor.graphics.reading
+                    guard let a=gpu.at,let b=live.at,b>a,live.mhz != nil,live.limited != nil,
+                          live.observed>gpu.observed+3,live.total>=gpu.total else {finish(16,"GPU 未取得有效刷新")}
+                    print("GPU OK",live.frequency,live.status,live.latestText,live.totalText,"observed",live.observed)
+                }
+                button.performClick(nil)
+                try? await Task.sleep(nanoseconds:200_000_000)
+                guard !isOpen else {finish(14,"未收起")}
+            }
+            guard clicked==4,applicationShouldHandleReopen(NSApp,hasVisibleWindows:false),isOpen else {
+                finish(15,"重新打开未显示")
+            }
+            panel?.orderOut(nil)
+            finish(0,"MENU OK · 当前温度、两次展开和收起、刷新、重开")
+        }
+    }
+}
+
+#if !CHECK && !REPORT
+@main struct Pulse {
+    @MainActor static func main() {
+        let app=NSApplication.shared
+        let controller=MenuController()
+        app.setActivationPolicy(.accessory)
+        app.delegate=controller
+        withExtendedLifetime(controller){app.run()}
+    }
+}
+#endif

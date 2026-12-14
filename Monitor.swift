@@ -1,0 +1,309 @@
+import Foundation
+import AppKit
+
+let thermalTitles = ["正常", "轻度升温", "较高", "严重"]
+func fmt(_ x: Double, _ unit: String = "", digits: Int = 1) -> String {
+    x.isFinite && x >= 0 ? String(format:"%.*f", digits, x) + unit : "—"
+}
+func clockText(_ t: Date) -> String { t.formatted(date:.omitted,time:.standard) }
+func size(_ x:Double) -> String { x >= 1024 ? fmt(x/1024," GB") : fmt(x," MB",digits:0) }
+func rpm(_ x: Double) -> String { fmt(x, digits: 0) }
+func temp(_ x: Double) -> String { x > 0 ? fmt(x,"°C") : "—" }
+func wattsText(_ x: Double) -> String { x > 0 ? fmt(x," W", digits:x < 1 ? 2 : 1) : "—" }
+
+struct FanValue: Equatable {
+    let actual, target: Double
+    var state: String {
+        if actual < 0 { return "无法读取" }
+        if actual == 0 { return target > 0 ? "等待起转" : "已停转" }
+        if target == 0 { return "减速中" }
+        return "转动中"
+    }
+    var lagging: Bool { actual >= 0 && target >= 1000 && actual < 0.7*target }
+}
+struct Point: Identifiable, Codable {
+    let at: Date
+    let peak, median, cpu, gpu, used, systemW, cpuW, gpuW: Double
+    let rpm1, rpm2, target1, target2: Double
+    let heat, fanCount, count, plugged, charging: Int
+    // Optional so saved 2.0 events remain readable.
+    let cpuPeak, gpuPeak: Double?
+    let gpuState: Int?
+    var id: Date { at }
+    var fans: [FanValue] {
+        Array([FanValue(actual:rpm1,target:target1),FanValue(actual:rpm2,target:target2)].prefix(max(0,fanCount)))
+    }
+    init(_ value: PulseData, at date: Date = Date()) {
+        at=date;peak=value.peak;median=value.median;cpu=value.cpu;gpu=value.gpu;used=value.ramGB
+        systemW=value.systemW;cpuW=value.cpuW;gpuW=value.gpuW
+        rpm1=value.rpm1;rpm2=value.rpm2;target1=value.target1;target2=value.target2
+        heat=max(0,min(3,Int(value.thermal)));fanCount=Int(value.fans);count=Int(value.sensorCount)
+        plugged=Int(value.external);charging=Int(value.charging)
+        cpuPeak=value.cpuPeak > 0 ? value.cpuPeak : nil
+        gpuPeak=value.gpuPeak > 0 ? value.gpuPeak : nil
+        gpuState=value.gpuState > 0 ? Int(value.gpuState) : nil
+    }
+    var battery: String {
+        if plugged < 0 { return "供电未知" }
+        if plugged == 0 { return "电池供电" }
+        return charging == 1 ? "接电 · 充电中" : "已接电"
+    }
+}
+struct Item: Identifiable {
+    let id: String
+    var cpu=0.0, mb=0.0, count=0
+    var name: String { ((id as NSString).lastPathComponent as NSString).deletingPathExtension }
+}
+struct Sample {
+    let point: Point
+    let apps: [Item]
+    init(point: Point,apps: [Item]) { self.point=point; self.apps=apps }
+    init() {
+        point=Point(pulseSample())
+        apps=Self.processes()
+    }
+    static func processes() -> [Item] {
+        let p=Process(), pipe=Pipe()
+        p.executableURL=URL(fileURLWithPath:"/bin/ps")
+        // comm is the executable, not argv, so document names and command arguments are excluded.
+        p.arguments=["-Aww","-o","%cpu=,rss=,comm="]
+        p.standardOutput=pipe
+        do { try p.run() } catch { return [] }
+        let data=pipe.fileHandleForReading.readDataToEndOfFile()
+        p.waitUntilExit()
+        return Self.group(String(decoding:data,as:UTF8.self))
+    }
+    static func group(_ text: String) -> [Item] {
+        var grouped=[String:Item]()
+        for line in text.split(separator:"\n") {
+            let f=line.split(maxSplits:2,whereSeparator:{$0.isWhitespace})
+            guard f.count==3,let cpu=Double(f[0]),cpu.isFinite,let kb=Double(f[1]),kb.isFinite else {continue}
+            let path=String(f[2]).trimmingCharacters(in:.whitespaces)
+            let key=path.range(of:".app/").map{String(path[..<path.index(before:$0.upperBound)])} ?? path
+            let id=path.hasSuffix("/Helpers/CheckEngine") ? "脉温验机" : key
+            var x=grouped[id] ?? Item(id:id)
+            x.cpu+=cpu; x.mb+=kb/1024; x.count+=1
+            grouped[id]=x
+        }
+        return Array(grouped.values)
+    }
+}
+
+struct Event: Identifiable,Codable {
+    var id=UUID()
+    let kind: String
+    var title: String
+    var point: Point
+    var lead: String
+    var started, ended: Date?
+    var gpuLimit:ClockLimit?
+    var cpuLimit:ClockLimit?
+    var limit:ClockLimit? {cpuLimit ?? gpuLimit}
+}
+struct Notice: Identifiable {
+    let id, title: String
+    let memory: Bool
+}
+
+enum Storage {
+    static var base: URL {
+        FileManager.default.urls(for:.applicationSupportDirectory,in:.userDomainMask)[0]
+            .appendingPathComponent("org.macpulse.monitor",isDirectory:true)
+    }
+    static func create(_ folder: URL) throws {
+        try FileManager.default.createDirectory(at:folder,withIntermediateDirectories:true,
+                                               attributes:[.posixPermissions:0o700])
+    }
+    static func save(_ events:[Event], to folder: URL) throws {
+        try create(folder)
+        let path=folder.appendingPathComponent("events.json")
+        try JSONEncoder().encode(events).write(to:path,options:.atomic)
+        try FileManager.default.setAttributes([.posixPermissions:0o600],ofItemAtPath:path.path)
+    }
+}
+
+final class Monitor: ObservableObject {
+    let graphics=ClockTracker(.gpu),processor=ClockTracker(.cpu)
+    private var limitsDirty=false
+    @Published var sample: Sample?
+    @Published var history=[Point]()
+    @Published var notices=[Notice]()
+    @Published var events=[Event]()
+    @Published var front=""
+    @Published var storageWarning=""
+    @Published var fanWarnings=[String]()
+    private var since=[String:Date](),fanSince=[Int:Date]()
+    private var activeRise: UUID?
+    private var timer: Timer?
+    private let sampler=DispatchQueue(label:"org.macpulse.monitor.sampler",qos:.utility)
+    private let processes=DispatchQueue(label:"org.macpulse.monitor.processes",qos:.utility)
+    private var collecting=false
+    private var latestApps: (date: Date, items: [Item])?
+    private let writer=DispatchQueue(label:"org.macpulse.monitor.writer",qos:.utility)
+    private var busy=false
+    private let folder: URL?
+    static let retention = 240
+    init(start: Bool = true, folder: URL? = Storage.base) {
+        self.folder=folder
+        if let url=folder?.appendingPathComponent("events.json"), FileManager.default.fileExists(atPath:url.path) {
+            do { events=Array(try JSONDecoder().decode([Event].self, from:Data(contentsOf:url)).prefix(Self.retention)) }
+            catch { storageWarning="记录文件无法读取，旧文件保留，本次只在内存中记录。" }
+        }
+        graphics.onLimit={ [weak self] group,checkpoint in
+            self?.saveLimit(group,chip:.gpu,checkpoint:checkpoint)
+        }
+        processor.onLimit={ [weak self] group,checkpoint in
+            self?.saveLimit(group,chip:.cpu,checkpoint:checkpoint)
+        }
+        if start {
+            processor.start(previous:events.compactMap(\.cpuLimit).max{$0.through<$1.through})
+            graphics.start(previous:events.compactMap(\.gpuLimit).max{$0.through<$1.through})
+            tick()
+            let t=Timer(timeInterval:5,repeats:true){ [weak self] _ in self?.tick() }
+            t.tolerance=0.25;timer=t
+            RunLoop.main.add(t,forMode:.common)
+        }
+    }
+    deinit { timer?.invalidate() }
+    func tick(){
+        guard !busy else {return}; busy=true
+        // A slow process listing must never delay a temperature reading.
+        if !collecting {
+            collecting=true
+            processes.async { [weak self] in
+                let at=Date(), items=Sample.processes()
+                DispatchQueue.main.async { [weak self] in
+                    guard let self else {return}
+                    self.collecting=false
+                    self.latestApps=(at,items)
+                    if let s=self.sample, s.apps.isEmpty, abs(s.point.at.timeIntervalSince(at))<2 {
+                        self.sample=Sample(point:s.point,apps:items)
+                    }
+                }
+            }
+        }
+        sampler.async { [weak self] in
+            let point=Point(pulseSample())
+            DispatchQueue.main.async { [weak self] in
+                guard let self else {return}
+                let active=NSWorkspace.shared.frontmostApplication
+                if active?.bundleIdentifier != Bundle.main.bundleIdentifier {
+                    self.front=active?.bundleURL?.path ?? ""
+                }
+                let apps=self.latestApps.flatMap { abs(point.at.timeIntervalSince($0.date))<8 ? $0.items : nil }
+                self.update(Sample(point:point,apps:apps ?? []))
+            }
+        }
+    }
+    func last(_ seconds: TimeInterval) -> [Point] {
+        guard let now=sample?.point.at else { return [] }
+        return history.filter { now.timeIntervalSince($0.at) <= seconds }
+    }
+    var average: Double {
+        let values=last(300).map(\.peak).filter {$0>0}
+        return values.isEmpty ? -1 : values.reduce(0,+)/Double(values.count)
+    }
+    func saveEvents() {
+        limitsDirty=false
+        guard let folder,storageWarning.isEmpty else {return}
+        let copy=events
+        writer.async { [weak self] in
+            do {try Storage.save(copy,to:folder)}
+            catch { DispatchQueue.main.async { [weak self] in self?.storageWarning="记录保存失败，本次只在内存中记录。" } }
+        }
+    }
+    func flush(){
+        if limitsDirty {saveEvents()}
+        writer.sync {}
+    }
+    private func saveLimit(_ group:ClockLimit,chip:Chip,checkpoint:Bool){
+        guard let s=sample else {return}
+        let title="本段累计 "+group.duration
+        if let i=events.firstIndex(where:{$0.id==group.id}) {
+            if events[i].limit?.windows != group.windows {
+                if chip == .cpu {events[i].cpuLimit=group}else{events[i].gpuLimit=group}
+                events[i].title=title
+                events[i].point=s.point
+                events[i].lead=leader(s)
+                limitsDirty=true
+            }
+        } else {
+            let e=Event(id:group.id,kind:chip.event,title:title,point:s.point,lead:leader(s),
+                        gpuLimit:chip == .gpu ? group:nil,cpuLimit:chip == .cpu ? group:nil)
+            events.insert(e,at:0)
+            if events.count>Self.retention {events.removeLast()}
+            limitsDirty=true
+        }
+        if checkpoint && limitsDirty {saveEvents()}
+    }
+    private func leader(_ s:Sample) -> String {
+        let top=s.apps.max(by:{$0.cpu<$1.cpu})
+        return top.map{"\($0.name) \(fmt($0.cpu,"%"))"} ?? "—"
+    }
+    private func record(_ kind:String,_ label:String,_ s:Sample) {
+        events.insert(Event(kind:kind,title:label,point:s.point,lead:leader(s)),at:0)
+        if events.count > Self.retention { events.removeLast(events.count - Self.retention) }
+    }
+    func mark(_ label:String){
+        guard let s=sample else {return}
+        record("体感",label,s);saveEvents()
+    }
+    func update(_ s: Sample) {
+        busy=false
+        let p=s.point,old=sample?.point,now=p.at,previous=events.first?.id
+        let gap=old.map{now.timeIntervalSince($0.at)} ?? 0
+        if gap>15 || gap<0 {
+            since.removeAll(); fanSince.removeAll(); history.removeAll()
+            activeRise=nil
+        }
+        sample=s
+        history.append(p);history.removeAll {now.timeIntervalSince($0.at)>1800}
+        var next=[String:Date](),ns=[Notice]()
+        let existing=Set(notices.map(\.id))
+        for a in s.apps where a.id != front && a.id != "脉温验机" {
+            for (kind,high) in [("CPU",a.cpu>=50),("内存",a.mb>=2048)] where high {
+                let key=a.id+"·"+kind,start=since[key] ?? now
+                next[key]=start
+                if now.timeIntervalSince(start)>=29.5 {
+                    let label=a.name+" · "+(kind=="CPU" ? "单核 "+fmt(a.cpu,"%") : "驻留 "+size(a.mb))
+                    ns.append(.init(id:key,title:label,memory:kind=="内存"))
+                    if !existing.contains(key){record(kind,label,s)}
+                }
+            }
+        }
+        since=next
+        notices=ns.sorted { $0.memory == $1.memory ? $0.title<$1.title : !$0.memory }
+        var lag=[String]()
+        for i in 0..<2 {
+            guard i < p.fans.count, p.fans[i].lagging else {fanSince.removeValue(forKey:i);continue}
+            if fanSince[i]==nil {fanSince[i]=now}
+            if now.timeIntervalSince(fanSince[i] ?? now)>=29.5 {
+                let msg="风扇 \(i+1) 持续低于目标转速"
+                lag.append(msg)
+                if !fanWarnings.contains(msg){record("转速",msg,s)}
+            }
+        }
+        fanWarnings=lag
+        // Retain the hottest snapshot in each rise, including its own synchronized context.
+        var revised=false
+        if let rise=activeRise,let i=events.firstIndex(where:{$0.id==rise}) {
+            if p.peak <= 0 {
+                activeRise=nil
+            } else if p.peak<70 {
+                events[i].ended=now;activeRise=nil;revised=true
+            } else if p.peak > events[i].point.peak {
+                var event=events.remove(at:i)
+                event.point=p;event.title="本段最高 "+temp(p.peak);event.lead=leader(s)
+                events.insert(event,at:0);revised=true
+            }
+        } else { activeRise=nil }
+        if p.peak>=75 && activeRise==nil {
+            record("温度","本段最高 "+temp(p.peak),s)
+            events[0].started=now;activeRise=events[0].id
+        }
+        if let old,old.heat != p.heat {
+            record("系统","热状态 · "+thermalTitles[p.heat],s)
+        } else if old == nil && p.heat>=2 {record("系统","热状态 · "+thermalTitles[p.heat],s)}
+        if revised || events.first?.id != previous { saveEvents() }
+    }
+}
