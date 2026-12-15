@@ -55,11 +55,36 @@ struct LoginControl: View {
 
 // A real NSStatusBarButton owns the click target, independently of SwiftUI view updates.
 private final class ReadingsPanel:NSPanel {
+    weak var statusButton:NSStatusBarButton?
+    private(set) var outsideClicks:Any?
     override var canBecomeKey:Bool {true}
     override func cancelOperation(_ sender:Any?){orderOut(nil)}
+
+    func watchOutsideClicks(){
+        guard outsideClicks == nil else {return}
+        // Global mouse events go to other apps. In-app menus and popovers stay interactive.
+        outsideClicks=NSEvent.addGlobalMonitorForEvents(matching:[.leftMouseDown,.rightMouseDown,.otherMouseDown]) {
+            [weak self] event in
+            self?.dismissFromOutside(at:event.locationInWindow)
+        }
+    }
+    func dismissFromOutside(at point:NSPoint?){
+        guard isVisible,attachedSheet == nil,NSApp.modalWindow == nil else {return}
+        // The status button toggles on mouse-up. Hiding on mouse-down would reopen it.
+        if let point,let button=statusButton,let bar=button.window,
+           bar.convertToScreen(button.convert(button.bounds,to:nil)).contains(point) {return}
+        orderOut(nil)
+    }
+    override func orderOut(_ sender:Any?){
+        if let token=outsideClicks {
+            outsideClicks=nil
+            NSEvent.removeMonitor(token)
+        }
+        super.orderOut(sender)
+    }
 }
 
-@MainActor final class MenuController:NSObject,NSApplicationDelegate,NSWindowDelegate {
+@MainActor final class MenuController:NSObject,NSApplicationDelegate {
     private let testing=CommandLine.arguments.contains("--verify-menu")
     private lazy var monitor=Monitor(folder:testing ? nil:Storage.base)
     private lazy var job=Inspection()
@@ -140,7 +165,7 @@ private final class ReadingsPanel:NSPanel {
         let p=ReadingsPanel(contentRect:NSRect(x:0,y:0,width:478,height:550),
                             styleMask:[.borderless],backing:.buffered,defer:false)
         p.title="脉温"
-        p.delegate=self
+        p.statusButton=item.button
         p.level = .floating
         p.isReleasedWhenClosed=false
         p.isMovableByWindowBackground=true
@@ -180,24 +205,21 @@ private final class ReadingsPanel:NSPanel {
         NSApp.activate()
         p.makeKeyAndOrderFront(nil)
         p.orderFrontRegardless()
+        p.watchOutsideClicks()
     }
     func applicationShouldHandleReopen(_ sender:NSApplication,hasVisibleWindows flag:Bool)->Bool{
         if item != nil {showPanel()}
         return true
     }
-    func windowDidResignKey(_ notification:Notification) {
-        if testing {print("panel resigned key",isOpen,NSApp.isActive)}
-        // Do not close underneath the confirmation sheet or the diagnostics popover.
-        guard let window=panel,window.attachedSheet==nil else {return}
-        if let bar=item.button?.window,bar.frame.contains(NSEvent.mouseLocation) {return}
-        DispatchQueue.main.async { [weak self] in
-            guard let p=self?.panel,!p.isKeyWindow,p.attachedSheet==nil,NSApp.keyWindow==nil else {return}
-            p.orderOut(nil)
-        }
+    func applicationDidResignActive(_ notification:Notification) {
+        // Also handle switching apps from the keyboard, without relying on key-window timing.
+        if testing {print("resigned active",isOpen,"sheet",panel?.attachedSheet != nil,"modal",NSApp.modalWindow != nil)}
+        panel?.dismissFromOutside(at:NSEvent.pressedMouseButtons == 0 ? nil : NSEvent.mouseLocation)
     }
     func applicationShouldTerminateAfterLastWindowClosed(_ sender:NSApplication)->Bool{false}
     func applicationWillTerminate(_ notification:Notification) {
         guard let item else {return}
+        panel?.orderOut(nil)
         freshness?.invalidate()
         NSWorkspace.shared.notificationCenter.removeObserver(self)
         job.quitSafely()
@@ -220,12 +242,14 @@ private final class ReadingsPanel:NSPanel {
             print("title=\(button.title) sample=\(first.peak) bar=\(win.frame) visible=\(win.isVisible) item=\(item.isVisible) screen=\(win.screen != nil)")
             guard item.isVisible,button.isEnabled,button.frame.width>20,first.peak>0,
                   button.title.contains(MenuReading.title(first)) else {finish(11,"菜单温度不匹配")}
+            let previous=NSWorkspace.shared.frontmostApplication
             let gpu=monitor.graphics.reading,cpu=monitor.processor.reading
             print("GPU before click",gpu.frequency,gpu.status,gpu.totalText)
             for i in 1...2 {
                 button.performClick(nil)
                 try? await Task.sleep(nanoseconds:450_000_000)
-                guard isOpen,let p=panel,let view=p.contentView,p.screen != nil,view.bounds.height>=300 else {
+                guard isOpen,let p=panel,let view=p.contentView,p.screen != nil,view.bounds.height>=300,
+                      p.outsideClicks != nil else {
                     finish(12,"面板未能显示")
                 }
                 print("open \(i) window=\(p.frame) view=\(view.bounds) visible=\(p.isVisible)")
@@ -263,13 +287,52 @@ private final class ReadingsPanel:NSPanel {
                 }
                 button.performClick(nil)
                 try? await Task.sleep(nanoseconds:200_000_000)
-                guard !isOpen else {finish(14,"未收起")}
+                guard !isOpen,p.outsideClicks == nil else {finish(14,"未收起或未移除监听")}
             }
             guard clicked==4,applicationShouldHandleReopen(NSApp,hasVisibleWindows:false),isOpen else {
                 finish(15,"重新打开未显示")
             }
-            panel?.orderOut(nil)
-            finish(0,"MENU OK · 当前温度、两次展开和收起、刷新、重开")
+            guard let p=panel else {finish(19,"面板缺失")}
+            let bar=win.convertToScreen(button.convert(button.bounds,to:nil))
+            p.dismissFromOutside(at:NSPoint(x:bar.midX,y:bar.midY))
+            guard isOpen else {finish(20,"状态按钮在按下时提前收起")}
+            let outside=NSPoint(x:p.frame.minX-10,y:p.frame.midY)
+            let sheet=NSWindow(contentRect:NSRect(x:0,y:0,width:180,height:60),
+                               styleMask:[.titled],backing:.buffered,defer:false)
+            p.beginSheet(sheet,completionHandler:nil)
+            p.dismissFromOutside(at:outside)
+            guard isOpen,p.attachedSheet===sheet else {finish(21,"确认窗口被误收起")}
+            p.endSheet(sheet)
+            for _ in 0..<20 where p.attachedSheet != nil {
+                try? await Task.sleep(nanoseconds:50_000_000)
+            }
+            p.dismissFromOutside(at:outside)
+            guard !isOpen,p.outsideClicks == nil,item.isVisible else {finish(22,"点击外部收起失败")}
+            button.performClick(nil)
+            guard isOpen,p.outsideClicks != nil else {finish(23,"收起后无法重新展开")}
+            p.cancelOperation(nil)
+            guard !isOpen,p.outsideClicks == nil else {finish(24,"Esc 收起失败")}
+            button.performClick(nil)
+            try? await Task.sleep(nanoseconds:350_000_000)
+            guard isOpen,NSApp.isActive else {finish(25,"切换应用前未激活")}
+            // Return focus to the previously active app. Deactivate alone may leave us active.
+            if let previous,!previous.isTerminated,previous.processIdentifier != ProcessInfo.processInfo.processIdentifier {
+                NSApp.yieldActivation(to:previous)
+                _=previous.activate(options:[])
+            } else {NSApp.deactivate()}
+            for _ in 0..<24 where NSApp.isActive || isOpen {
+                try? await Task.sleep(nanoseconds:75_000_000)
+            }
+            print("after switch",NSApp.isActive,"key",p.isKeyWindow,"visible",isOpen,"monitor",p.outsideClicks != nil)
+            guard !NSApp.isActive else {finish(26,"系统未切离测试应用")}
+            guard !isOpen,p.outsideClicks == nil else {finish(26,"切换应用时未收起")}
+            let count=refreshes
+            for _ in 0..<32 where refreshes == count {
+                try? await Task.sleep(nanoseconds:200_000_000)
+            }
+            guard !isOpen,refreshes>count,item.isVisible,let point=monitor.sample?.point,
+                  button.title.contains(MenuReading.title(point)) else {finish(27,"收起后菜单温度未更新")}
+            finish(0,"MENU OK · 按钮开合、重开、确认窗口保护、模拟外部点击、Esc、切换应用、监听清理及收起后刷新")
         }
     }
 }

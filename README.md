@@ -30,7 +30,9 @@ Click **内存压力** (memory pressure) for advice. The badge reads **正常** 
 
 ## Try it
 
-MacPulse 2.4 is a **source release** with a Simplified Chinese interface. The English guide below explains the controls. It targets macOS 14+ on arm64. Sensor support has been verified on **one M5 Pro MacBook Pro**. Check your model before relying on a reading.
+MacPulse 2.4.1 is a **source release** with a Simplified Chinese interface. The English guide below explains the controls. It targets macOS 14+ on arm64. Sensor support has been verified on **one M5 Pro MacBook Pro**. Check your model before relying on a reading.
+
+**New in 2.4.1** · Click the menu bar temperature to open the panel. Click the desktop or switch apps to dismiss it. The temperature keeps updating in the menu bar. You can still press Esc or click the temperature again. If a test confirmation is open, choose an option first.
 
 You need Git, Python 3.9+ and Apple's Command Line Tools with a compatible Swift compiler and SDK. Run `xcode-select --install` if you need the tools. Then run these commands in Terminal.
 
