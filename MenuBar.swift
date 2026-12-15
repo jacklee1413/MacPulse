@@ -41,14 +41,14 @@ struct LoginControl: View {
     @ObservedObject private var login=LoginSettings.shared
     var body:some View {
         if login.needsApproval {
-            Button("允许登录项"){SMAppService.openSystemSettingsLoginItems()}
+            Button(tr("允许登录项","Allow login item")){SMAppService.openSystemSettingsLoginItems()}
         } else {
-            Toggle("登录自启",isOn:Binding(get:{login.enabled},set:{login.set($0)}))
+            Toggle(tr("登录自启","At login"),isOn:Binding(get:{login.enabled},set:{login.set($0)}))
                 .toggleStyle(.checkbox)
-                .help("登录 macOS 后在菜单栏显示温度，不会自动开始验机。")
+                .help(tr("登录 macOS 后在菜单栏显示温度，不会自动开始验机。","Show temperature after login. No load test will start."))
         }
         if !login.message.isEmpty {
-            Image(systemName:"exclamationmark.triangle.fill").foregroundStyle(.orange).help(login.message)
+            Image(systemName:"exclamationmark.triangle.fill").foregroundStyle(.orange).help(ui(login.message))
         }
     }
 }
@@ -116,7 +116,7 @@ private final class ReadingsPanel:NSPanel {
             button.action=#selector(togglePanel(_:))
             button.sendAction(on:[.leftMouseUp,.rightMouseUp])
             button.font=NSFont.monospacedDigitSystemFont(ofSize:13,weight:.medium)
-            button.setAccessibilityLabel("脉温 · 展开或收起散热面板")
+            button.setAccessibilityLabel(tr("脉温 · 展开或收起散热面板","HeatTrail · Toggle thermal panel"))
             button.toolTip=nil
             button.isEnabled=true
         }
@@ -153,6 +153,7 @@ private final class ReadingsPanel:NSPanel {
         let title=(job.active ? "◉ " : "")+(warning ? "⚠︎ " : "")+MenuReading.title(p)
         if button.title != title {button.title=title}
         button.setAccessibilityValue(title)
+        button.setAccessibilityLabel(tr("脉温 · 展开或收起散热面板","HeatTrail · Toggle thermal panel"))
     }
     @objc private func togglePanel(_ sender:Any?){
         clicked+=1
@@ -162,7 +163,7 @@ private final class ReadingsPanel:NSPanel {
     private func createPanel()->ReadingsPanel {
         let p=ReadingsPanel(contentRect:NSRect(x:0,y:0,width:478,height:550),
                             styleMask:[.borderless],backing:.buffered,defer:false)
-        p.title="脉温"
+        p.title="脉温 HeatTrail"
         p.statusButton=item.button
         p.level = .floating
         p.isReleasedWhenClosed=false

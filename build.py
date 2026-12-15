@@ -24,7 +24,7 @@ if args.app:
     if release.is_symlink() or release.exists():
         parser.error("dist already exists. Move that folder before building another copy.")
 sources = ["Bridge.h", "sensors.m", "GPUClock.m", "CPUClock.m", "ClockActivity.swift", "CheckEngine.m", "Report.swift", "Inspection.swift",
-           "Monitor.swift", "Pulse.swift", "MenuBar.swift", "build.sh"]
+           "Monitor.swift", "Language.swift", "Timeline.swift", "HistoryPane.swift", "Pulse.swift", "MenuBar.swift", "build.sh"]
 if args.compat:
     sources += ["Compatibility.m"]
 if args.tests:
@@ -90,7 +90,7 @@ with TemporaryDirectory(prefix="MacPulse-test-") as tmp:
     if args.tests:
         run("/usr/bin/swiftc", "-parse-as-library", "-sdk", sdk,
             "-target", "arm64-apple-macos14", "-module-cache-path", str(out/"module-cache"),
-            "-DCHECK", "-import-objc-header", "Bridge.h", "Monitor.swift", "ClockActivity.swift", "Report.swift",
+            "-DCHECK", "-import-objc-header", "Bridge.h", "Monitor.swift", "Language.swift", "Timeline.swift", "HistoryPane.swift", "ClockActivity.swift", "Report.swift",
             "Inspection.swift", "Pulse.swift", "MenuBar.swift", "Checks.swift", "sensors.o", "gpu.o", "cpu.o",
             "-framework", "IOKit", "-framework", "QuartzCore", "-o", "checks")
         run("./checks")

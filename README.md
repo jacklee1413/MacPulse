@@ -1,80 +1,102 @@
-# MacPulse · 脉温
+# HeatTrail · 脉温
 
-**A menu bar thermal monitor for Apple silicon Macs.** Watch temperatures, check what the fans actually do and measure how quickly your Mac cools down.
+**Mac temperature, fan speed and throttling monitor**
 
-English · [简体中文](README.zh-CN.md) · [Model support](docs/compatibility.md) · [Port it with Codex](CONTRIBUTING.md) · [MIT](LICENSE)
+**English** · [简体中文](README.zh-CN.md) · [Check your Mac and build](#start) · [Field notes](docs/field-notes.md) · [MIT](LICENSE)
 
-![MacPulse 2.4 on macOS, with a Chinese-language demo of fan RPM, chip sensors and CPU and GPU clocks](assets/hero-en.png)
+**Why did your Mac get hot? Even after the fans go quiet, you can look back at what happened.**
 
-## My used Mac hit 76.6°C. Should I return it?
+HeatTrail is a free, open-source menu bar monitor for Apple silicon Macs. See CPU and GPU clock speeds and fan RPM live. Look back at the busiest apps, throttling signals and temperature as your Mac cooled down. Your data stays on your Mac. No subscription required.
 
-I had a few days left to decide. The keyboard felt warm. A menu bar number told me how hot one chip sensor was, but it couldn't tell me whether the fans were keeping up. I used [GPT‑6.3 Astra](https://openai.com/index/introducing-gpt-6-3-astra/) in OpenAI Codex to build MacPulse to see what happened **before, during and after a workload**.
+**2.5.0 · Build from source** · English and Simplified Chinese UI · macOS 14+ · Sensors verified on one M5 Pro MacBook Pro.
 
-On one M5 Pro, both fans started within four seconds of the first nonzero target I sampled. After ten minutes of recovery, the final minute averaged **39.45°C**, just **0.80°C above baseline**. One observation on one laptop. Your Mac may behave differently.
+| Cooling · Live temperature and fans | 24 hours · Earlier peaks and apps |
+|:---:|:---:|
+| [![Live temperatures and actual and target fan speeds, simulated](assets/thermal-en.png)](assets/thermal-en.png) | [![One day of thermal peaks and the top three apps by CPU, simulated](assets/day-en.png)](assets/day-en.png) |
 
-[See the measurements, caveats and how to repeat the comparison](docs/field-notes.md)
+In these **simulated readings**, the Mac has cooled to 40.4°C and WindowServer tops the CPU list. At **15:04:09**, when the temperature peaked at **77.1°C**, Media Player was using the most CPU.
 
-## What did GPT‑6.3 Astra help me test?
+HeatTrail leaves fan control to macOS. Click **EN** or **中文** in the footer to switch languages.
 
-A mixed workload lost **16.8%** of its throughput from the first minute to the last. My first log had no hardware frequency data. I worked with Codex to separate time on the GPU from other delays, check actual clocks in a second run and bring live frequency estimates into the menu.
+## Find the minute your Mac got hot
 
-The retest showed **9.73 seconds** of thermal-management activity in ten mixed-load minutes. The earlier slowdown did not repeat. [Read the two-run comparison](docs/field-notes.md#gpu) · [Watch the first demo in Chinese](https://youtube.com/shorts/6E707-jrAjU) · [English launch clip](https://x.com/JackLee688/status/2132606528133955901)
+1. Click the menu bar temperature and open **24 hours**. Choose **Temperature** or **Total CPU**, then **Peak**. The two peaks can occur at different times.
+2. Drag across the chart to select a minute, or use the arrows to step between readings. Check temperature, CPU, GPU and fan RPM at the selected peak. Below them, see up to three apps ranked by CPU, with their resident memory.
+3. To find when the temperature rose and fell, open [Events → Heat & notes](assets/history-en.png) and expand **Heat**. A busy app is a clue. Its ranking alone cannot establish the cause.
 
-MacPulse runs locally. Using the app does not require an AI subscription.
+**Coverage** · While running, HeatTrail keeps the hottest sample and the busiest CPU sample in each minute for a rolling 24 hours. App samples taken more than two seconds away are omitted. Sleep and missed readings leave gaps. HeatTrail cannot reconstruct activity it never sampled.
 
-## Does WindowServer use 40% of my Mac?
+<a id="start"></a>
+## Check your Mac before building the app
 
-In the 2.4 demo, WindowServer shows **40.3% of one core**. On a 15-core Mac that is **about 2.7% of total CPU capacity**. The top card reads **18.6%** across all apps and system activity. The **218 MB** in the last column is resident memory.
+You'll need Git, Python 3.9+ and Apple's Command Line Tools with a compatible Swift compiler and SDK. If needed, run `xcode-select --install` first. The repository is named `MacPulse` and the app file is `脉温.app`.
 
-Click **内存压力** (memory pressure) for advice. The badge reads **正常** (normal), **偏高** (elevated), **紧张** (critical) or **未知** (unavailable). The screenshots use simulated data. [See the app list](assets/apps.png) · [How this is measured](docs/compatibility.md)
-
-## Try it
-
-MacPulse 2.4.2 is a **source release** with a Simplified Chinese interface. The English guide below explains the controls. It targets macOS 14+ on arm64. Sensor support has been verified on **one M5 Pro MacBook Pro**. Check your model before relying on a reading.
-
-**New in 2.4.2** · Hovering over the menu bar temperature no longer opens a tooltip. Click the temperature to see details. Click outside the panel, switch apps, press Esc or click the temperature again to dismiss it. The temperature keeps updating. If a test confirmation is open, choose an option first.
-
-You need Git, Python 3.9+ and Apple's Command Line Tools with a compatible Swift compiler and SDK. Run `xcode-select --install` if you need the tools. Then run these commands in Terminal.
+Run these three lines in Terminal. The check reads local sensor availability without installing the app, running a stress test or uploading results.
 
 ```sh
 git clone https://github.com/jacklee1413/MacPulse.git
 cd MacPulse
+python3 -B build.py --compat
+```
+
+- **Start with `temperature`.** A result of `reported` means a reading came through. If it's `unknown`, keep your Mac awake and try again in Terminal. If it stays unknown, the menu bar may show “—°C”.
+- **Check `fan_count` and the fields you care about.** A fanless Mac has no RPM to show and can't run the two load tests. Fan, CPU and GPU readings can be available independently. [Read the field guide](docs/compatibility.md#check).
+
+To build and open the app, continue in the same Terminal window.
+
+```sh
 python3 -B build.py --app
 open "dist/脉温.app"
 ```
 
-The script builds in a temporary directory and verifies the local ad hoc signature. It never overwrites an existing `dist` directory. Move that folder aside before rebuilding. For optional login launch, move the app to your Applications folder first and enable **登录自启**. No administrator daemon, cloud account or API key is required.
-
-### Four things to check
-
-| Panel | What to look for |
-|---|---|
-| 散热 · Cooling | Click the menu bar temperature. Compare actual **实测** and requested **目标** fan RPM. Check thermal state, temperatures and the trend after stopping work. |
-| 应用 · Apps | Read one-core CPU, estimated share of total CPU capacity and resident memory side by side. Click the top CPU app to include the foreground app in the list. |
-| 记录 · Events | Open an event for its duration, temperatures and nearby fan readings. A nearby app alert alone cannot identify the heat source. |
-| 验机 · Tests | Optional 40-minute thermal run and 30-minute GPU comparison. The reports are local HTML and CSV files. **Start with normal use.** |
+Click the menu bar temperature to open the panel. Click outside or press Esc to hide it. Monitoring continues while the panel is closed. If the menu bar is crowded, open **脉温** again to bring the panel back.
 
 <details>
-<summary>See all four panels with simulated readings</summary>
+<summary>Build errors, login launch and local data</summary>
 
-| Cooling | Apps |
-|---|---|
-| ![Cooling demo](assets/thermal.png) | ![App list demo](assets/apps.png) |
-| **Events** | **Tests** |
-| ![Event history demo](assets/history.png) | ![Test selection demo](assets/check.png) |
+- The script builds in a temporary directory and verifies the local ad hoc signature. If you see `dist already exists`, move the existing `dist` folder aside before rebuilding. For `No usable SDK`, check your command line tools and SDK. [Build notes](CONTRIBUTING.md#build-notes--构建说明).
+- For optional launch at login, move **脉温.app** to Applications first and enable **At login**. This starts daily monitoring only.
+- History, events and reports live in `~/Library/Application Support/org.macpulse.monitor/`. Minute history (`history.sqlite`) and the last 240 events (`events.json`) can include app display names and usage. Neither stores full process paths or command lines. Keep both files private. No cloud account, AI subscription or administrator daemon is required.
 
 </details>
 
-CPU and GPU frequencies are weighted averages over active time, updated about every two seconds. Idle downclocking alone creates no alert. CPU trigger signals may overlap, so **≥** marks a lower bound. The ⓘ button shows the range. CPU signals alone cannot establish thermal throttling. GPU thermal time uses a separate counter. **—** or **未知** means unavailable. [How the counters work](docs/compatibility.md)
+## Try it during your usual work
 
-**Before any load test** save work, connect power, open the lid and use a hard, well-ventilated surface. Stay nearby and stop if uncomfortable. Tests require two readable fans and other preflight checks. Fanless models are excluded. The app never sets fan speeds. It cannot certify a used Mac, measure keyboard temperature or replace [Apple Diagnostics](https://support.apple.com/en-us/102550).
+1. **Mark the moment you feel heat.** Under **Cooling → Add note**, select the keyboard, underside or palm rest. This saves the latest sample even below the automatic logging threshold. The chip sensors can't measure case temperature.
+2. **Check whether the fans respond.** Compare **Target** and **Actual** for the same fan. If both read 0 RPM, the system requested a stop at that sample. If the target rises but the fan still reads 0, watch the next few updates. A dash means the reading is missing.
+3. **Look back after the task ends.** Switch between the 5- and 30-minute temperature graphs in **Cooling**. During continuous sampling, a heat event starts at 75°C and records the peak until the reading drops below 70°C. These are logging thresholds. The last 240 events are saved locally. The 5- and 30-minute graphs stay in memory. Minute history is saved on rollover and on normal exit.
 
-## Does it work on your Mac?
+### A slowdown left no temperature event. Where else can I look?
 
-```sh
-python3 -B build.py --compat
-```
+Check **24 hours → Total CPU** first, then open **Events → App usage**. Background apps get a separate entry after about 30 seconds at or above 50% of one CPU core or 2 GB of resident memory. Temperature and app rankings refresh about every five seconds, so brief spikes can be missed. HeatTrail doesn't keep a second-by-second process list or reconstruct activity from before launch.
 
-This runs a short read-only check without a stress test. Review the output, then [report your model](https://github.com/jacklee1413/MacPulse/issues/new?template=compatibility.md) if you want to help. The app keeps recent events and reports in `~/Library/Application Support/org.macpulse.monitor/`. Events can include app names. Please keep raw logs and full desktop captures private. Nothing is uploaded automatically.
+### Did the slowdown come with throttling?
 
-Found it useful? **Star MacPulse** so you can find it again. If your Mac shows a blank field, a [compatibility report or a tested change](CONTRIBUTING.md) helps the next person with that model.
+Look at the CPU and GPU rows and click ⓘ for timing and sampling gaps. Active clock averages update about every two seconds. A lighter workload can also lower the clock speed.
+
+| Reading | How to interpret it |
+|---|---|
+| CPU limit signal | Power limits can also trigger it. Overlapping signals make **≥** a lower bound on duration. The signal alone can't establish overheating. |
+| GPU thermal throttling | A separate counter tracks how long GPU thermal management was active. Measuring lost throughput takes a separate comparison. |
+| None / Unknown | **None** means no trigger in the latest valid interval. **Unknown** means no usable reading. |
+
+### Is WindowServer using 40.3% of the whole Mac?
+
+In the [simulated app list](assets/apps-en.png), 100% represents one busy logical core. On a 15-core Mac, WindowServer's estimated share of available CPU time is **40.3% ÷ 15 ≈ 2.7%**. The **18.6%** at the top is measured separately across the whole Mac. Click **Memory** to see how macOS rates memory demand. [Measurement details](docs/compatibility.md).
+
+## How long did one Mac take to cool down?
+
+I saw 76.6°C on a used Mac and had no complete record of what happened. In a separate 40-minute test on the same M5 Pro, both fans reported motion four seconds after the first nonzero targets I sampled. After ten minutes of cooling, the final minute averaged **39.45°C**, just **0.80°C** above the baseline minute. That's one run on one machine.
+
+[Measurements and steps to repeat](docs/field-notes.md) · [What happened after a 16.8% GPU throughput drop?](docs/field-notes.md#gpu) · [English clip](https://x.com/JackLee688/status/2132606528133955901) · [Chinese demo](https://youtube.com/shorts/6E707-jrAjU)
+
+<details>
+<summary>Optional 40-minute thermal test and 30-minute GPU comparison</summary>
+
+The [Tests panel](assets/check-en.png) offers two manual tests with local HTML reports in Chinese and CSV data. Both require exactly two readable fans and other preflight checks. You can review everyday heat events without running either test.
+
+Save your work, connect power, open the lid and use a hard, well-ventilated surface. Stay nearby and stop if uncomfortable. A test can't rule out hardware faults. For hardware checks, use [Apple Diagnostics](https://support.apple.com/en-us/102550).
+
+</details>
+
+Missing a reading? [Report your model and the missing field](https://github.com/jacklee1413/MacPulse/issues/new?template=compatibility.md) or [help add support](CONTRIBUTING.md). Please leave out raw logs, serial numbers and desktop screenshots.

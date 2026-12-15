@@ -237,11 +237,96 @@ import AppKit
         precondition(oldPoint.pressure==nil)
         print("单核与整机 CPU 折算、合并进程、内存压力、未知值、旧版读取通过。")
     }
+    static func trailTests(_ directory:URL) throws {
+        let root=directory.appendingPathComponent("history-test")
+        let now=Date(timeIntervalSince1970:1_800_000_000)
+        let first=TrailMinute.key(now)
+        func sample(_ offset:Double,_ temp:Double,_ cpu:Double,_ name:String) -> Sample {
+            var p=data(peak:temp)
+            p.cpu=cpu
+            let items=[Item(id:"/Private/Path/\(name).app",cpu:90,mb:114,count:1),
+                       Item(id:"/Tools/Render.app",cpu:38,mb:122,count:2),
+                       Item(id:"/Tools/Viewer.app",cpu:40,mb:222,count:1),
+                       Item(id:"/Tools/Other.app",cpu:12,mb:18,count:1)]
+            return Sample(point:Point(p,at:now.addingTimeInterval(offset)),apps:items)
+        }
+        var day=DayTrail()
+        for i in 0...1500 {
+            _=day.record(sample(Double(i*60),i==82 ? 88:43,i==121 ? 97:11,"Demo"))
+        }
+        precondition(day.minutes.count==1440 && day.minutes.first?.id==first+61)
+        precondition(day.maximum(false)?.id==first+82 && day.maximum(true)?.id==first+121)
+        _=day.record(sample(1505*60,0,-1,"Unknown"))
+        precondition(day.minutes.last?.heat==nil && day.minutes.last?.load==nil)
+        precondition(day.adjacent(first+1505,forward:false,cpuMode:true)==first+1500)
+        _=day.record(sample(1502*60,65,10,"Time change"))
+        precondition(day.minutes.last?.id==first+1502 && Set(day.minutes.map(\.id)).count==day.minutes.count)
+        let m=Monitor(start:false,folder:root,now:now)
+        let initial=sample(0,79,80,"Render A")
+        m.update(initial)
+        let over=sample(5,90,60,"Render B")
+        m.update(Sample(point:over.point,apps:initial.apps,appsAt:now))
+        precondition(m.events.first?.lead=="—" && m.trail.minutes.first?.heat?.top==nil)
+        m.attachApps(over.apps,at:now.addingTimeInterval(2))
+        precondition(m.events.first?.top==nil)
+        m.attachApps(over.apps,at:now.addingTimeInterval(5.1))
+        let top=m.events.first!.top!
+        precondition(top.rows.map(\.name)==["Render B","Viewer","Render"])
+        precondition(m.trail.minutes.first?.heat?.top==top)
+        precondition(m.trail.minutes.first?.load?.top?.rows.first?.name=="Render A")
+        m.update(sample(10,62,19,"Idle"))
+        m.update(sample(3660,58,20,"Next hour"))
+        m.flush()
+        let later=Monitor(start:false,folder:root,now:now.addingTimeInterval(3661))
+        precondition(!later.trailUnavailable && later.trail.minutes.count==2)
+        precondition(later.events.first?.top==top && later.events.first?.ended==now.addingTimeInterval(10))
+        precondition(later.trail.adjacent(first,forward:true,cpuMode:false)==first+61)
+        precondition(later.trail.minutes.first?.heat?.top==top)
+        let saved=try Data(contentsOf:root.appendingPathComponent("events.json"))
+        let savedTrail=try Data(contentsOf:root.appendingPathComponent("history.sqlite"))
+        for bytes in [saved,savedTrail] {
+            let raw=String(decoding:bytes,as:UTF8.self)
+            precondition(!raw.contains("Private") && !raw.contains(".app") && !raw.contains("Other"))
+        }
+        let expired=Monitor(start:false,folder:root,now:now.addingTimeInterval(86400))
+        precondition(expired.trail.minutes.count==1 && expired.trail.minutes.first?.id==first+61)
+        var old=m.events[0]
+        old.top=nil
+        let raw=try JSONEncoder().encode(old)
+        let decoded=try JSONDecoder().decode(Event.self,from:raw)
+        precondition(decoded.top==nil && decoded.lead==old.lead)
+        let damaged=directory.appendingPathComponent("bad-trail")
+        try Storage.create(damaged)
+        let file=damaged.appendingPathComponent("history.sqlite")
+        let garbage=Data("invalid history file".utf8)
+        try garbage.write(to:file)
+        let bad=Monitor(start:false,folder:damaged,now:now)
+        bad.update(initial);bad.flush()
+        let untouched=try Data(contentsOf:file)
+        precondition(bad.trailUnavailable && untouched==garbage && bad.trail.minutes.count==1)
+        InterfaceLanguage.shared.select(english:true)
+        precondition(ui("24 小时")=="24 hours" && ui("等待起转")=="Starting")
+        precondition(ui("风扇持续未跟上目标")=="Fans remained below target")
+        precondition(decoded.displayTitle.hasPrefix("Peak ") && CheckPlan.graphics.displayName=="GPU comparison · 30 min")
+        precondition(displayDuration(0.09)=="90 ms" && displayDuration(65)=="1m 5s")
+        InterfaceLanguage.shared.select(english:false)
+        precondition(decoded.displayTitle==decoded.title && ui("散热")=="散热")
+        print("24h retention, separate peaks, app timing, gaps, clock change, reload, privacy, legacy events, corruption and languages OK")
+    }
+
     static func logic() throws {
         try resourceTests()
-        let folder=FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString,isDirectory:true)
+        // macOS may spell TMPDIR via /var. SQLite's NOFOLLOW also rejects
+        // symlinks in parent components, so resolve only the system temp root.
+        guard let resolved=realpath(FileManager.default.temporaryDirectory.path,nil) else {
+            throw CocoaError(.fileNoSuchFile)
+        }
+        defer { free(resolved) }
+        let folder=URL(fileURLWithPath:String(cString:resolved),isDirectory:true)
+            .appendingPathComponent(UUID().uuidString,isDirectory:true)
         try Storage.create(folder)
         defer {try? FileManager.default.removeItem(at:folder)}
+        try trailTests(folder)
         let m=Monitor(start:false,folder:folder)
         let base=Date()
         let initial=Point(data(),at:base)
@@ -295,15 +380,31 @@ import AppKit
         _=NSApplication.shared
         NSApp.setActivationPolicy(.prohibited)
         let m=Monitor(start:false,folder:nil), job=Inspection(root:folder,bundle:bundle)
-        let now=Date()
+        let now=Calendar.current.date(from:DateComponents(year:2026,month:12,day:15,hour:15,minute:6,second:24))!
+        let english=CommandLine.arguments.contains("--preview-en")
+        InterfaceLanguage.shared.select(english:english)
+        for i in 0..<1434 where !(210...500).contains(i) && !(990...1080).contains(i) {
+            let x=Double(i)
+            let rising=(700...805).contains(i) || (1290...1360).contains(i)
+            let t=44+sin(x/55)*3+sin(x/16)*3+abs(sin(x/4))*4+(rising ? 18.0:0.0)
+            var p=data(peak:t)
+            p.cpu=5+abs(sin(x/35))*9+(rising ? 32:0)
+            let item=Item(id:rising ? "Video Export":"WindowServer",cpu:rising ? 128:17,mb:235,count:1)
+            m.update(Sample(point:Point(p,at:now.addingTimeInterval(Double(i-1439)*60)),apps:[item]))
+        }
         for i in 0...60 {
             var d=data(peak:41.5+2*sin(Double(i)/5)+(i==33 ? 35 : 0))
             d.median=38.4+sin(Double(i)/5)
-            d.cpu=18.6
+            let spike=i==33
+            d.cpu=spike ? 52.7 : 18.6
+            if spike {
+                d.gpu=78
+                d.target1=3120;d.rpm1=3022;d.target2=3300;d.rpm2=3211
+            }
             let items=[Item(id:"WindowServer",cpu:40.3,mb:218,count:1),
-                       Item(id:"示例浏览器",cpu:15.6,mb:1536,count:7),
-                       Item(id:"视频播放器",cpu:4.8,mb:640,count:2),
-                       Item(id:"文本编辑",cpu:1.2,mb:78,count:1)]
+                       Item(id:tr("示例浏览器","Demo Browser"),cpu:15.6,mb:1536,count:7),
+                       Item(id:tr("视频播放器","Media Player"),cpu:spike ? 241.5:4.8,mb:640,count:2),
+                       Item(id:tr("文本编辑","Text Editor"),cpu:1.2,mb:78,count:1)]
             m.update(Sample(point:Point(d,at:now.addingTimeInterval(Double(5*(i-60))),pressure:.normal),apps:items))
         }
         m.mark("底壳中上部 · 偏暖")
@@ -341,7 +442,7 @@ import AppKit
         if args[1]=="--replay-clock" && args.count==3 {
             try replay(URL(fileURLWithPath:args[2]));return
         }
-        if args[1]=="--preview" && args.count==4 {
+        if (args[1]=="--preview" || args[1]=="--preview-en") && args.count==4 {
             try preview(URL(fileURLWithPath:args[2]),bundle:URL(fileURLWithPath:args[3]));return
         }
         if (args[1]=="--check-stop" || args[1]=="--gpu-stop") && args.count==4 {

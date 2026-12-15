@@ -29,10 +29,27 @@ The pressure badge reads the [XNU system pressure flag](https://github.com/apple
 
 内存压力来自系统报告的状态，未按已用内存比例猜测。接口不可用或返回未知值时显示「未知」。驻留内存相加可能重复计算共享页。要看趋势，请打开[活动监视器的内存页](https://support.apple.com/zh-cn/guide/activity-monitor/-actmntr1004/mac)。旧事件没有压力字段，保留原有内容。
 
-## Reproduce locally · 本机检查
+<a id="check"></a>
+## Read the compatibility check · 看懂兼容性检查
 
-Run `python3 -B build.py --compat` twice while awake. It reads model, chip, OS and sensor availability. “reported” only means that a value passed the current checks. It does not prove measurement accuracy or show that a throttle occurred. No app inventory or user identity appears in this summary.
+In the source folder, run `python3 -B build.py --compat` twice with your Mac awake. The summary includes the model, chip, macOS version and field availability. It omits app names and user identity.
 
-在机器唤醒时执行两次。reported 表示本次读数有效，不能据此确认精度或实际发生限频。unknown 表示尚未读到可信值。n/a 表示没有对应读数。可只分享异常字段。
+保持 Mac 唤醒，在源码目录运行两次 `python3 -B build.py --compat`。摘要包含机型、芯片、系统版本与各项读取结果，不列出应用名或用户身份。
+
+| Field · 字段 | What to check · 看什么 |
+|---|---|
+| `temperature` | At least one accepted chip reading. 有可用的芯片测点就可能显示温度，不保证能分开显示 CPU 与 GPU 温度。 |
+| `fan_count` | Check this first. A count of 0 means no fans were reported. If the count is `unknown`, the fan rows may show `n/a` even on a Mac with fans. 先看数量。数量未知时，下面的 n/a 不能证明机器没有风扇。 |
+| `fan_1_actual_target`, `fan_2_actual_target` | Each row needs both actual and target RPM. A valid 0 counts. 每只风扇都要同时读到实际与目标转速，0 RPM 也是有效读数。 |
+| `cpu_frequency`, `gpu_frequency` | Active clock readings. An idle interval can have no active work. 频率显示空闲时，可在日常工作中复查。 |
+| `cpu_limit_signal`, `gpu_thermal_counter` | A readable counter can have zero triggers. 能读取计数器，无法据此判断当时发生了限频。 |
+
+**All fields unknown?** A restricted terminal can hide sensor data. Try the same check in Terminal on the Mac itself, without `sudo`. On the M5 Pro we tested, the restricted run returned unknown for temperature, fan count and both chips' counters. Two local checks returned readings. Other models and OS versions can still lack individual channels.
+
+**几乎全是 unknown？** 受限环境可能读不到传感器。可在 Mac 自带的「终端」里复查，无需 `sudo`。同一台 M5 Pro 在受限环境下读不到温度、风扇数量和两类限频计数，在本机常规环境中连续两次读到这些项目。个别项目持续缺失时，仍需核对机型和系统支持。
+
+`reported` means the sample passed the reader's checks. It says nothing about calibration. `unknown` means the check could not get a usable value. If one field remains unavailable, [share the model, OS and affected field](https://github.com/jacklee1413/MacPulse/issues/new?template=compatibility.md) after reviewing the summary.
+
+`reported` 只表示本次读数通过程序检查，精度另需验证。`unknown` 表示本次未取得可用读数。若某一项持续缺失，可核对后只分享机型、系统版本和缺失字段。
 
 Reference for the CPU mapping approach · CPU 档位映射参考 [macos-smc notes](https://github.com/sebhildebrandt/macos-smc/blob/main/docs/smc-keys.md).

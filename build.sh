@@ -13,11 +13,12 @@ cat > "$out/Info.plist" <<'PLIST'
 <key>CFBundleExecutable</key><string>Pulse</string>
 <key>CFBundleIdentifier</key><string>org.macpulse.monitor</string>
 <key>CFBundleName</key><string>脉温</string>
+<key>CFBundleDisplayName</key><string>脉温 HeatTrail</string>
 <key>CFBundlePackageType</key><string>APPL</string>
 <key>LSUIElement</key><true/>
 <key>LSMinimumSystemVersion</key><string>14.0</string>
-<key>CFBundleShortVersionString</key><string>2.4.2</string>
-<key>CFBundleVersion</key><string>8</string>
+<key>CFBundleShortVersionString</key><string>2.5.0</string>
+<key>CFBundleVersion</key><string>9</string>
 </dict></plist>
 PLIST
 clang -isysroot "$SDKROOT" -arch arm64 -mmacosx-version-min=14 -O2 -fobjc-arc -c sensors.m -o sensors.o
@@ -27,6 +28,6 @@ clang -isysroot "$SDKROOT" -arch arm64 -mmacosx-version-min=14 -O2 -fobjc-arc Ch
     -framework Foundation -framework IOKit -framework Metal -framework QuartzCore -framework CoreGraphics -o "$out/Helpers/CheckEngine"
 codesign --force --sign - "$out/Helpers/CheckEngine"
 swiftc -parse-as-library -sdk "$SDKROOT" -target arm64-apple-macos14 -module-cache-path "$PWD/module-cache" \
-    -O -import-objc-header Bridge.h Monitor.swift ClockActivity.swift Report.swift Inspection.swift Pulse.swift MenuBar.swift sensors.o gpu.o cpu.o \
+    -O -import-objc-header Bridge.h Monitor.swift Language.swift Timeline.swift HistoryPane.swift ClockActivity.swift Report.swift Inspection.swift Pulse.swift MenuBar.swift sensors.o gpu.o cpu.o \
     -framework IOKit -framework QuartzCore -o "$out/MacOS/Pulse"
 codesign --force --sign - 脉温.app

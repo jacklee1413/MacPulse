@@ -6,7 +6,14 @@ let thermalTitles = ["正常", "轻度升温", "较高", "严重"]
 func fmt(_ x: Double, _ unit: String = "", digits: Int = 1) -> String {
     x.isFinite && x >= 0 ? String(format:"%.*f", digits, x) + unit : "—"
 }
-func clockText(_ t: Date) -> String { t.formatted(date:.omitted,time:.standard) }
+// A 24-hour axis must distinguish midnight from noon regardless of the Mac's
+// date preferences. Format in the user's current time zone.
+func clockText(_ t:Date, day:Bool=false, seconds:Bool=true) -> String {
+    let c=Calendar.autoupdatingCurrent.dateComponents([.month,.day,.hour,.minute,.second],from:t)
+    let prefix=day ? String(format:"%02d/%02d ",c.month ?? 0,c.day ?? 0) : ""
+    let suffix=seconds ? String(format:":%02d",c.second ?? 0) : ""
+    return prefix+String(format:"%02d:%02d",c.hour ?? 0,c.minute ?? 0)+suffix
+}
 func size(_ x:Double) -> String { x >= 1024 ? fmt(x/1024," GB") : fmt(x," MB",digits:0) }
 func rpm(_ x: Double) -> String { fmt(x, digits: 0) }
 func temp(_ x: Double) -> String { x > 0 ? fmt(x,"°C") : "—" }
@@ -27,8 +34,8 @@ struct CPUScale {
         return value>0 && value<0.1 ? "<0.1%":fmt(value,"%")
     }
     var explanation:String {
-        guard cores>0 else {return "单核 100% 表示用满一个核心，整机占比暂不可用。"}
-        return "单核 100% 表示用满 1 核，约占这台 \(cores) 核 Mac 的 \(shareText(100))。"
+        guard cores>0 else {return tr("单核 100% 表示用满一个核心，整机占比暂不可用。","100% means one busy core. Total share unavailable.")}
+        return tr("单核 100% 表示用满 1 核，约占这台 \(cores) 核 Mac 的 \(shareText(100))。","One full core (100%) uses \(shareText(100)) of \(cores) cores.")
     }
 }
 
@@ -47,14 +54,14 @@ enum MemoryPressure:UInt32,Codable {
     }
     var advice:String {
         switch self {
-        case .normal:return "内存够用，无需清理。"
-        case .warning:return "可以关闭暂时不用的标签页或应用。"
-        case .critical:return "请先保存工作，再退出不需要的应用。"
+        case .normal:return tr("内存够用，无需清理。","Memory pressure is normal. No action needed.")
+        case .warning:return tr("可以关闭暂时不用的标签页或应用。","Close unused tabs or apps to free memory.")
+        case .critical:return tr("请先保存工作，再退出不需要的应用。","Save your work, then quit apps you no longer need.")
         }
     }
 }
 
-struct FanValue: Equatable {
+struct FanValue: Equatable, Codable {
     let actual, target: Double
     var state: String {
         if actual < 0 { return "无法读取" }
@@ -103,10 +110,14 @@ struct Item: Identifiable {
 struct Sample {
     let point: Point
     let apps: [Item]
+    let appsAt: Date
     var cpuLeader:Item? {apps.max(by:{$0.cpu<$1.cpu})}
-    init(point: Point,apps: [Item]) { self.point=point; self.apps=apps }
+    init(point: Point,apps: [Item],appsAt:Date?=nil) {
+        self.point=point; self.apps=apps; self.appsAt=appsAt ?? point.at
+    }
     init() {
         point=Point.capture()
+        appsAt=Date()
         apps=Self.processes()
     }
     static func processes() -> [Item] {
@@ -146,6 +157,7 @@ struct Event: Identifiable,Codable {
     var started, ended: Date?
     var gpuLimit:ClockLimit?
     var cpuLimit:ClockLimit?
+    var top:TopApps?
     var limit:ClockLimit? {cpuLimit ?? gpuLimit}
 }
 struct Notice: Identifiable {
@@ -175,6 +187,9 @@ final class Monitor: ObservableObject {
     private var limitsDirty=false
     @Published var sample: Sample?
     @Published var history=[Point]()
+    @Published private(set) var trail=DayTrail()
+    @Published private(set) var trailUnavailable=false
+    private var trailStore:TrailStore?
     @Published var notices=[Notice]()
     @Published var events=[Event]()
     @Published var front=""
@@ -191,8 +206,15 @@ final class Monitor: ObservableObject {
     private var busy=false
     private let folder: URL?
     static let retention = 240
-    init(start: Bool = true, folder: URL? = Storage.base) {
+    init(start: Bool = true, folder: URL? = Storage.base, now:Date=Date()) {
         self.folder=folder
+        if let folder {
+            do {
+                let store=try TrailStore(folder:folder)
+                trail=try store.load(now:now)
+                trailStore=store
+            } catch { trailUnavailable=true }
+        }
         if let url=folder?.appendingPathComponent("events.json"), FileManager.default.fileExists(atPath:url.path) {
             do { events=Array(try JSONDecoder().decode([Event].self, from:Data(contentsOf:url)).prefix(Self.retention)) }
             catch { storageWarning="记录文件无法读取，旧文件保留，本次只在内存中记录。" }
@@ -225,9 +247,7 @@ final class Monitor: ObservableObject {
                     self.collecting=false
                     self.latestApps=(at,items)
                     // Replace the previous list even when the new ps sample finishes second.
-                    if let s=self.sample, abs(s.point.at.timeIntervalSince(at))<2 {
-                        self.sample=Sample(point:s.point,apps:items)
-                    }
+                    self.attachApps(items,at:at)
                 }
             }
         }
@@ -240,9 +260,25 @@ final class Monitor: ObservableObject {
                     self.front=active?.bundleURL?.path ?? ""
                 }
                 let apps=self.latestApps.flatMap { abs(point.at.timeIntervalSince($0.date))<8 ? $0.items : nil }
-                self.update(Sample(point:point,apps:apps ?? []))
+                self.update(Sample(point:point,apps:apps ?? [],appsAt:self.latestApps?.date))
             }
         }
+    }
+    // The process list can finish just after the temperature. Only backfill
+    // records from that sample, never a previous spike or an older event.
+    func attachApps(_ items:[Item],at:Date) {
+        guard let point=sample?.point,abs(point.at.timeIntervalSince(at))<=2 else {return}
+        let updated=Sample(point:point,apps:items,appsAt:at)
+        sample=updated
+        guard let top=TopApps(updated) else {return}
+        trail.attach(updated)
+        var changed=false
+        for i in events.indices where events[i].point.at==point.at && events[i].top != top {
+            events[i].top=top
+            events[i].lead=leader(updated)
+            changed=true
+        }
+        if changed {saveEvents()}
     }
     func last(_ seconds: TimeInterval) -> [Point] {
         guard let now=sample?.point.at else { return [] }
@@ -261,8 +297,16 @@ final class Monitor: ObservableObject {
             catch { DispatchQueue.main.async { [weak self] in self?.storageWarning="记录保存失败，本次只在内存中记录。" } }
         }
     }
+    private func persist(_ minute:TrailMinute) {
+        guard let store=trailStore,let end=trail.end else {return}
+        writer.async { [weak self] in
+            do {try store.save(minute,through:end)}
+            catch { DispatchQueue.main.async { [weak self] in self?.trailUnavailable=true } }
+        }
+    }
     func flush(){
         if limitsDirty {saveEvents()}
+        if let current=trail.minutes.last {persist(current)}
         writer.sync {}
     }
     private func saveLimit(_ group:ClockLimit,chip:Chip,checkpoint:Bool){
@@ -274,11 +318,12 @@ final class Monitor: ObservableObject {
                 events[i].title=title
                 events[i].point=s.point
                 events[i].lead=leader(s)
+                events[i].top=TopApps(s)
                 limitsDirty=true
             }
         } else {
             let e=Event(id:group.id,kind:chip.event,title:title,point:s.point,lead:leader(s),
-                        gpuLimit:chip == .gpu ? group:nil,cpuLimit:chip == .cpu ? group:nil)
+                        gpuLimit:chip == .gpu ? group:nil,cpuLimit:chip == .cpu ? group:nil,top:TopApps(s))
             events.insert(e,at:0)
             if events.count>Self.retention {events.removeLast()}
             limitsDirty=true
@@ -286,10 +331,11 @@ final class Monitor: ObservableObject {
         if checkpoint && limitsDirty {saveEvents()}
     }
     private func leader(_ s:Sample) -> String {
-        s.cpuLeader.map{"\($0.name) \(fmt($0.cpu,"%"))"} ?? "—"
+        guard abs(s.appsAt.timeIntervalSince(s.point.at))<=2 else {return "—"}
+        return s.cpuLeader.map{"\($0.name) \(fmt($0.cpu,"%"))"} ?? "—"
     }
     private func record(_ kind:String,_ label:String,_ s:Sample) {
-        events.insert(Event(kind:kind,title:label,point:s.point,lead:leader(s)),at:0)
+        events.insert(Event(kind:kind,title:label,point:s.point,lead:leader(s),top:TopApps(s)),at:0)
         if events.count > Self.retention { events.removeLast(events.count - Self.retention) }
     }
     func mark(_ label:String){
@@ -305,6 +351,7 @@ final class Monitor: ObservableObject {
             activeRise=nil
         }
         sample=s
+        if let closed=trail.record(s) {persist(closed)}
         history.append(p);history.removeAll {now.timeIntervalSince($0.at)>1800}
         var next=[String:Date](),ns=[Notice]()
         let existing=Set(notices.map(\.id))
@@ -341,7 +388,7 @@ final class Monitor: ObservableObject {
                 events[i].ended=now;activeRise=nil;revised=true
             } else if p.peak > events[i].point.peak {
                 var event=events.remove(at:i)
-                event.point=p;event.title="本段最高 "+temp(p.peak);event.lead=leader(s)
+                event.point=p;event.title="本段最高 "+temp(p.peak);event.lead=leader(s);event.top=TopApps(s)
                 events.insert(event,at:0);revised=true
             }
         } else { activeRise=nil }
