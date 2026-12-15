@@ -37,14 +37,15 @@ if args.stage:
             or target.parent.stat().st_mode & 0o077):
         raise SystemExit("交付位置必须是 /private/tmp 本人私有目录内不存在的新目录")
 with TemporaryDirectory(prefix="MacPulse-test-") as tmp:
-    out = Path(tmp)
+    # Use the same absolute cache paths as build.sh's $PWD, including on /var symlinks.
+    out = Path(tmp).resolve()
     for name in sources:
         shutil.copyfile(root/name, out/name)
     script = (out/"build.sh").read_text()
     if ('out=脉温.app/Contents' not in script or '[ -L 脉温.app ]' not in script
             or '"$PWD/module-cache"' not in script or '/Applications/' in script):
         raise SystemExit("构建脚本已变化，请先复核输出位置。")
-    env = dict(os.environ, TMPDIR=tmp, CLANG_MODULE_CACHE_PATH=str(out/"clang-cache"))
+    env = dict(os.environ, TMPDIR=str(out), CLANG_MODULE_CACHE_PATH=str(out/"clang-cache"))
     candidates = [Path(preferred)]
     if not os.environ.get("SDKROOT") or str(candidates[0]) == subprocess.check_output(
             ["/usr/bin/xcrun", "--sdk", "macosx", "--show-sdk-path"], text=True).strip():
@@ -58,8 +59,16 @@ with TemporaryDirectory(prefix="MacPulse-test-") as tmp:
         probe = subprocess.run(["/usr/bin/clang", "-isysroot", sdk, "-arch", "arm64",
             "-x", "objective-c", "-", "-framework", "Foundation", "-o", "probe"],
             input=b"int main(void){return 0;}", cwd=out, env=env, capture_output=True)
+        # A successful Foundation link can still leave SwiftUI's @State macro unavailable.
+        if not probe.returncode and not args.compat and candidate != candidates[-1]:
+            probe = subprocess.run(["/usr/bin/swiftc", "-sdk", sdk, "-target", "arm64-apple-macos14",
+                "-module-cache-path", str(out/"sdk-probe-cache"), "-typecheck", "-"],
+                input=b"import SwiftUI\nstruct Probe { @State var flag = false }\n",
+                cwd=out, env=env, capture_output=True)
         if not probe.returncode:
             break
+        if candidate != candidates[-1]:
+            print(f"{candidate.name} failed the build check, trying the fallback SDK.", flush=True)
     else:
         raise SystemExit("No usable SDK. Check xcode-select and SDKROOT.\n" + probe.stderr.decode(errors="replace")[:700])
     if not args.compat:

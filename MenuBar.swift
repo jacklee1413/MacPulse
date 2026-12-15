@@ -117,6 +117,7 @@ private final class ReadingsPanel:NSPanel {
             button.sendAction(on:[.leftMouseUp,.rightMouseUp])
             button.font=NSFont.monospacedDigitSystemFont(ofSize:13,weight:.medium)
             button.setAccessibilityLabel("脉温 · 展开或收起散热面板")
+            button.toolTip=nil
             button.isEnabled=true
         }
         item.isVisible=true
@@ -152,9 +153,6 @@ private final class ReadingsPanel:NSPanel {
         let title=(job.active ? "◉ " : "")+(warning ? "⚠︎ " : "")+MenuReading.title(p)
         if button.title != title {button.title=title}
         button.setAccessibilityValue(title)
-        let status=monitor.notices.first(where:{!$0.memory})?.title
-        let resources=p.map{"整机 CPU "+fmt($0.cpu,"%")+" · 内存压力 "+($0.pressure?.title ?? "未知")}
-        button.toolTip=["脉温 · 芯片最高测点 "+title, resources, status, "点击展开或收起"].compactMap{$0}.joined(separator:"\n")
     }
     @objc private func togglePanel(_ sender:Any?){
         clicked+=1
@@ -242,6 +240,7 @@ private final class ReadingsPanel:NSPanel {
             print("title=\(button.title) sample=\(first.peak) bar=\(win.frame) visible=\(win.isVisible) item=\(item.isVisible) screen=\(win.screen != nil)")
             guard item.isVisible,button.isEnabled,button.frame.width>20,first.peak>0,
                   button.title.contains(MenuReading.title(first)) else {finish(11,"菜单温度不匹配")}
+            guard button.toolTip == nil else {finish(28,"启动时菜单栏温度不应有悬停提示")}
             let previous=NSWorkspace.shared.frontmostApplication
             let gpu=monitor.graphics.reading,cpu=monitor.processor.reading
             print("GPU before click",gpu.frequency,gpu.status,gpu.totalText)
@@ -332,7 +331,8 @@ private final class ReadingsPanel:NSPanel {
             }
             guard !isOpen,refreshes>count,item.isVisible,let point=monitor.sample?.point,
                   button.title.contains(MenuReading.title(point)) else {finish(27,"收起后菜单温度未更新")}
-            finish(0,"MENU OK · 按钮开合、重开、确认窗口保护、模拟外部点击、Esc、切换应用、监听清理及收起后刷新")
+            guard button.toolTip == nil else {finish(29,"刷新后菜单栏悬停提示被重新启用")}
+            finish(0,"MENU OK · 无悬停提示、按钮开合、重开、确认窗口保护、模拟外部点击、Esc、切换应用、监听清理及收起后刷新")
         }
     }
 }
