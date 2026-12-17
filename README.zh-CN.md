@@ -1,12 +1,18 @@
 # 脉温 HeatTrail
 
-[English](README.md) · **简体中文** · [检查机型并运行](#start) · [查看 SSD](#ssd) · [实测数据](docs/field-notes.md) · [MIT 许可](LICENSE)
+[English](README.md) · **简体中文** · [从源码构建](#start) · [查看 SSD](#ssd) · [实测数据](docs/field-notes.md) · [MIT 许可](LICENSE)
+
+<a href="https://github.com/jacklee1413/MacPulse/releases/download/v2.8.0/HeatTrail-2.8.0-arm64.zip"><img src="assets/install/download-zh.png" width="326" alt="下载脉温 2.8.0 · ZIP"></a>
+
+**Apple 芯片 · macOS 14+ · 未经 Apple 公证。** 仅有临时签名，首次打开可能受阻。请先确认来源可信。
+
+[**图文安装指南**](docs/install.zh-CN.md) · [下载 30 秒安装视频](https://github.com/jacklee1413/MacPulse/releases/download/v2.8.0/HeatTrail-2.8.0-install-zh.mp4) · [校验值](https://github.com/jacklee1413/MacPulse/releases/download/v2.8.0/SHA256SUMS.txt) · [Release](https://github.com/jacklee1413/MacPulse/releases/tag/v2.8.0)
 
 [![脉温 2.8.0 模拟界面。回看升温时占用最高的应用，核对内置 SSD 的非安全关机增量。](assets/hero-zh.png)](assets/hero-zh.png)
 
 脉温是一款免费的开源 Mac 温度、风扇与降频监测工具，在 Apple 芯片 Mac 的菜单栏运行。风扇安静下来后，你还能查到发热时的温度、应用占用和风扇转速。平时可以看 CPU、GPU 频率与限频信号，也能跟踪内置 SSD 的变化。记录保存在本机，无需订阅。
 
-**2.8.0 源码版 · 构建 13** · macOS 14 及以上 · 中英文界面 · 目前仅在一台 M5 Pro MacBook Pro 上验证过硬件读数。
+**2.8.0 预发布版 · 构建 13** · macOS 14 及以上 · 中英文界面 · 目前仅在一台 M5 Pro MacBook Pro 上验证过硬件读数。
 
 ## Mac 刚才发烫，哪个应用最忙？
 
@@ -47,9 +53,9 @@
 这些累计值反映硬盘的使用情况。通电次数和 Mac 开机次数没有一一对应关系，单靠次数与时长的比例无法判断故障或机龄。[了解缺测、换盘和旧记录的处理方式](docs/compatibility.md#ssd)
 
 <a id="start"></a>
-## 先检查这台 Mac 能读到什么
+## 从源码构建和检查机型（可选）
 
-需要 Git、Python 3.9 或以上，以及带兼容 Swift 编译器和 SDK 的 Apple 命令行工具。缺少命令行工具时可先运行 `xcode-select --install`。当前需自行构建，仓库目录仍叫 `MacPulse`。
+需要 Git、Python 3.9 或以上，以及带兼容 Swift 编译器和 SDK 的 Apple 命令行工具。缺少命令行工具时可先运行 `xcode-select --install`。直接安装上方的 ZIP 应用包无需开发工具。源码仓库目录叫 `MacPulse`。
 
 在终端运行下面三行。检查只读取本机信息，不安装应用、不加压、不上传。
 

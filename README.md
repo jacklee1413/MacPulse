@@ -2,11 +2,17 @@
 
 **English** · [简体中文](README.zh-CN.md) · [Build on your Mac](#start) · [SSD checks](#ssd) · [Field notes](docs/field-notes.md) · [MIT](LICENSE)
 
+<a href="https://github.com/jacklee1413/MacPulse/releases/download/v2.8.0/HeatTrail-2.8.0-arm64.zip"><img src="assets/install/download-en.png" width="326" alt="Download HeatTrail 2.8.0 · ZIP"></a>
+
+**Apple silicon · macOS 14+ · Not notarized by Apple.** Ad hoc signed. macOS may block first launch. Verify the source before opening.
+
+[**Illustrated guide**](docs/install.md) · [Download 30s walkthrough](https://github.com/jacklee1413/MacPulse/releases/download/v2.8.0/HeatTrail-2.8.0-install-en.mp4) · [Checksums](https://github.com/jacklee1413/MacPulse/releases/download/v2.8.0/SHA256SUMS.txt) · [Release](https://github.com/jacklee1413/MacPulse/releases/tag/v2.8.0)
+
 [![HeatTrail 2.8.0 with simulated data. A temperature peak shows which app was busiest. The SSD panel shows one new unsafe shutdown.](assets/hero-en.png)](assets/hero-en.png)
 
 HeatTrail is a free, open-source temperature, fan speed and throttling monitor for the menu bar on Apple silicon Macs. When the fans go quiet, you can still look up the temperature spike, the apps using CPU and the fan speeds at the time. Watch CPU and GPU clocks, check for throttling signals and track changes on your internal SSD. All records stay on your Mac.
 
-**2.8.0 · Build 13 · Source only** · macOS 14+ · English and Simplified Chinese · Hardware readings checked on one M5 Pro MacBook Pro.
+**2.8.0 · Build 13 · Pre-release** · macOS 14+ · English and Simplified Chinese · Hardware readings checked on one M5 Pro MacBook Pro.
 
 ## Which app was busiest when the Mac got hot?
 
@@ -47,9 +53,9 @@ One shutdown was already on record. Only **one more** was detected during monito
 The counters describe the drive. They cannot tell you how often someone turned the Mac on, prove a fault or establish its age. [How HeatTrail handles missing readings, drive changes and older records](docs/compatibility.md#ssd).
 
 <a id="start"></a>
-## Check your Mac before building the app
+## Check sensor support and build from source (optional)
 
-You'll need Git, Python 3.9+ and Apple's Command Line Tools with a compatible Swift compiler and SDK. If needed, run `xcode-select --install` first. The repository is named `MacPulse` and the app file is `脉温.app`.
+The app ZIP above needs no development tools. To build from source, you'll need Git, Python 3.9+ and Apple's Command Line Tools with a compatible Swift compiler and SDK. If needed, run `xcode-select --install` first. The repository is named `MacPulse` and the app file is `脉温.app`.
 
 Run these three lines in Terminal. The check reads local sensor availability without installing the app, running a stress test or uploading results.
 
