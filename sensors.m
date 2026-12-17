@@ -9,6 +9,17 @@ extern double IOHIDEventGetFloatValue(CFTypeRef,int);
 #import "Bridge.h"
 #import <QuartzCore/QuartzCore.h>
 #import <dlfcn.h>
+#import <sys/sysctl.h>
+
+// Incremental means use valid probes only. Keep the original HID peak and
+// median separate so alarms, comparisons and the check engine stay comparable.
+static void addReading(double t, double *mean, int *count, double *peak) {
+    if (!isfinite(t) || t<=5 || t>=125) return;
+    (*count)++;
+    *mean += (t-*mean) / *count;
+    if (peak) *peak=MAX(*peak,t);
+}
+
 static void temperatures(PulseData *r){
  static CFTypeRef c;
  if(!c){c=IOHIDEventSystemClientCreate(NULL);if(!c)return;
@@ -23,9 +34,12 @@ static void temperatures(PulseData *r){
  NSLog(@"%@ %.1f",name,t);
  #endif
  if(t>5&&t<125) {
+    if (![name isKindOfClass:NSString.class]) continue;
     BOOL cpu=[name containsString:@"CPU"], gpu=[name containsString:@"GPU"];
-    if(cpu)r->cpuPeak=MAX(r->cpuPeak,t);
-    if(gpu)r->gpuPeak=MAX(r->gpuPeak,t);
+    if(cpu && !gpu) addReading(t,&r->cpuMean,&r->cpuSensors,&r->cpuPeak);
+    if(gpu && !cpu) addReading(t,&r->gpuMean,&r->gpuSensors,&r->gpuPeak);
+    if([name.lowercaseString isEqualToString:@"gas gauge battery"] && t<90)
+        addReading(t,&r->batteryMean,&r->batterySensors,NULL);
     if(cpu||gpu||[name containsString:@"PMU tdie"])[ts addObject:@(t)];
  }}
  }if(!ts.count){CFRelease(c);c=NULL;return;}
@@ -219,6 +233,80 @@ PulseData pulseSample(void){
         double ps=smcValue("PSTR");
         if(ps>0.05&&ps<500)r.systemW=ps;
         watts(&r);r.gpuState=gpuState();
+        return r;
+    }
+}
+// Model-specific SMC probe families checked against the local read-only
+// inventory and iSMC's per-chip mapping (see README). Never assign the PMU
+// envelope to CPU or GPU. Do not blend aliases or mix HID and SMC in a zone.
+static void readGroup(const char *prefix,const char *suffixes,double *mean,int *count,double *peak) {
+    char key[5]={prefix[0],prefix[1],prefix[2],0,0};
+    for(const char *s=suffixes;*s;s++){
+        key[3]=*s;
+        addReading(smcValue(key),mean,count,peak);
+    }
+}
+
+static void zones(PulseData *r) {
+    static BOOL pro, m3;
+    static dispatch_once_t once;
+    dispatch_once(&once,^{
+        char brand[128]={0};
+        size_t len=sizeof(brand);
+        if(sysctlbyname("machdep.cpu.brand_string",brand,&len,NULL,0)==0) {
+            pro=strcmp(brand,"Apple M5 Pro")==0;
+            m3=strcmp(brand,"Apple M3")==0;
+        }
+    });
+    if (!r->cpuSensors) {
+        if (pro) {
+            // The 15-core bin has five active Super cores. Tm0y and Tm2T
+            // duplicate Tp0a. Exclude aggregate channels from the mean.
+            readGroup("Tp0",NSProcessInfo.processInfo.processorCount==15 ?
+                      "048CGKORUXadgjm":"048CGKORUXadgjmpuy",&r->cpuMean,&r->cpuSensors,&r->cpuPeak);
+            readGroup("Tm0","048CGKORUXadgjmpu",&r->cpuMean,&r->cpuSensors,&r->cpuPeak);
+            readGroup("Tm1","EIMQUYcgkosx",&r->cpuMean,&r->cpuSensors,&r->cpuPeak);
+            readGroup("Tm2","159DHLPjn",&r->cpuMean,&r->cpuSensors,&r->cpuPeak);
+        } else if(m3) {
+            // Base M3 only. One channel per group, not a per-core attribution.
+            readGroup("Tp0","159DHLPTXbfjnrvz",&r->cpuMean,&r->cpuSensors,&r->cpuPeak);
+            readGroup("Te0","5L",&r->cpuMean,&r->cpuSensors,&r->cpuPeak);
+        }
+    }
+    if (!r->gpuSensors) {
+        if(pro) {
+            readGroup("Tg0","8CORUXadgj",&r->gpuMean,&r->gpuSensors,&r->gpuPeak);
+            readGroup("Tg1","26IMQUYckox",&r->gpuMean,&r->gpuSensors,&r->gpuPeak);
+            readGroup("Tg2","9DPTXbfjnr",&r->gpuMean,&r->gpuSensors,&r->gpuPeak);
+            readGroup("Tg3","BFRVZdhltx",&r->gpuMean,&r->gpuSensors,&r->gpuPeak);
+            readGroup("Tg4","3",&r->gpuMean,&r->gpuSensors,&r->gpuPeak);
+        } else if(m3) {
+            readGroup("Tg0","DPXbjv",&r->gpuMean,&r->gpuSensors,&r->gpuPeak);
+        }
+    }
+    double present=numeric(property("AppleSmartBattery",CFSTR("BatteryInstalled")));
+    if(present==1){
+        double pct=numeric(property("AppleSmartBattery",CFSTR("CurrentCapacity")));
+        double max=numeric(property("AppleSmartBattery",CFSTR("MaxCapacity")));
+        if(max>0 && pct>=0 && pct<=max) r->batteryPercent=100*pct/max;
+        if(!r->batterySensors) {
+            for(int i=1;i<=2;i++){
+                double t=smcValue(i==1?"TB1T":"TB2T");
+                if(t<90) addReading(t,&r->batteryMean,&r->batterySensors,NULL);
+            }
+        }
+    }
+}
+
+PulseData pulseDashboardSample(void) {
+    @autoreleasepool {
+        PulseData r=pulseSample();
+        r.batteryPercent=-1;
+        zones(&r);
+        // Airflow wall probes. Fan indices do not identify the left/right side.
+        // Keep these independent of chip alarms and the load test's pulseSample().
+        r.leftDuctC  = r.fans > 0 ? smcValue("TaLW") : -1;
+        r.rightDuctC = r.fans > 0 ? smcValue("TaRW") : -1;
         return r;
     }
 }

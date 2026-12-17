@@ -1,56 +1,235 @@
 import SwiftUI
-import Charts
 import AppKit
 
 enum Pane: String,CaseIterable {
-    case heat="散热", apps="应用", events="记录", day="24 小时", check="验机"
+    case heat="散热", apps="应用", events="记录", day="24 小时", ssd="SSD", check="验机"
 }
 
-struct Stat:View {
-    var title:String
-    var value:String
-    var tint:Color
-    init(_ title:String,_ value:String,_ tint:Color){self.title=title;self.value=value;self.tint=tint}
-    var body:some View{
-        VStack(alignment:.leading,spacing:4) {
-            Text(title).font(.caption).foregroundStyle(.secondary).lineLimit(1).minimumScaleFactor(0.85)
-            Text(value).font(.system(size:20,weight:.semibold,design:.rounded))
-                .foregroundStyle(tint).lineLimit(1).minimumScaleFactor(0.8)
-        }.frame(maxWidth:.infinity,alignment:.leading).padding(10)
-        .background(tint.opacity(0.09),in:RoundedRectangle(cornerRadius:11))
+private enum Palette {
+    static func cpu(_ dark:Bool)->Color {dark ? Color(red:0.31,green:0.88,blue:0.88):Color(red:0,green:0.47,blue:0.51)}
+    static func gpu(_ dark:Bool)->Color {dark ? Color(red:0.43,green:0.72,blue:1):Color(red:0.06,green:0.39,blue:0.83)}
+    static func battery(_ dark:Bool)->Color {dark ? Color(red:1,green:0.72,blue:0.36):Color(red:0.77,green:0.35,blue:0.02)}
+    static func memory(_ dark:Bool)->Color {dark ? Color(red:0.74,green:0.65,blue:1):Color(red:0.42,green:0.29,blue:0.81)}
+}
+
+private struct HeatBanner:View {
+    let p:Point
+    let close:(()->Void)?
+    private var accent:Color {p.heat==0 ? .green:(p.heat==3 ? .red:.orange)}
+    var body:some View {
+        let english=InterfaceLanguage.shared.english
+        HStack(spacing:english ? 5:8) {
+            if !english { Image(systemName:"waveform.path.ecg").font(.system(size:17,weight:.semibold)) }
+            Text(tr("脉温","HeatTrail")).font(.system(size:16,weight:.bold))
+            Spacer(minLength:2)
+            HStack(spacing:3) {
+                Text(tr("综合最高","Peak")).font(.caption).foregroundStyle(.secondary)
+                Text(temp(p.peak)).font(.callout.bold())
+            }.help(tr("综合测点中的最高温，来源与分区均温不同。","Highest reading in the original chip sensor group. Zone sensors are independent."))
+            Spacer(minLength:1)
+            PressureBadge(pressure:p.pressure).fixedSize(horizontal:true,vertical:false)
+            Divider().frame(height:13)
+            Label(tr("热状态 · ","Thermal · ")+ui(thermalTitles[p.heat]),
+                  systemImage:p.heat==0 ? "checkmark.circle.fill":"thermometer.high")
+                .foregroundStyle(accent).font(.callout.weight(.medium))
+            if let close {
+                Button(action:close){Image(systemName:"xmark.circle.fill").font(.system(size:14)).foregroundStyle(.secondary)}
+                    .buttonStyle(.plain).accessibilityLabel(tr("收起面板","Hide panel"))
+            }
+        }.lineLimit(1).minimumScaleFactor(0.83).padding(.horizontal,2)
     }
 }
 
-struct ThermalPlot: View {
+// The narrow bars share a 0–100% scale. They always refer to load,
+// charge or memory use, never to a temperature threshold.
+private struct ReadingTile:View {
+    let icon,label:String
+    let tint:Color
+    let value,unit:String
+    let caption,detail:String
+    let percent:Double?
+    let explanation:String
+    var body:some View {
+        VStack(alignment:.leading,spacing:5) {
+            HStack(spacing:4) {
+                Image(systemName:icon).foregroundStyle(tint).frame(width:14)
+                Text(label)
+            }.font(.system(size:11,weight:.medium))
+            HStack(alignment:.firstTextBaseline,spacing:1) {
+                Text(value).font(.system(size:22,weight:.bold,design:.rounded))
+                if value != "—" {Text(unit).font(.system(size:14,weight:.semibold,design:.rounded))}
+            }.foregroundStyle(tint).frame(height:24)
+            HStack(spacing:3) {
+                if !caption.isEmpty {
+                    Text(caption).foregroundStyle(.secondary)
+                    Spacer(minLength:0)
+                }
+                Text(detail).fontWeight(.semibold)
+            }.font(.system(size:11))
+            GeometryReader { box in
+                Capsule().fill(tint.opacity(0.15))
+                if let percent, (0...100).contains(percent) {
+                    Capsule().fill(tint).frame(width:box.size.width*percent/100)
+                }
+            }.frame(height:3)
+        }.lineLimit(1).minimumScaleFactor(0.76).padding(9)
+            .frame(maxWidth:.infinity,alignment:.leading)
+            .background(tint.opacity(0.085),in:RoundedRectangle(cornerRadius:11,style:.continuous))
+            .accessibilityElement(children:.combine).help(explanation)
+    }
+}
+
+private struct SensorOverview:View {
+    let p:Point
+    @Environment(\.colorScheme) private var scheme
+    private func zone(_ cpu:Bool)->some View {
+        let count=(cpu ? p.cpuSensors:p.gpuSensors) ?? 0
+        let mean=cpu ? p.cpuMean:p.gpuMean
+        let peak=cpu ? p.cpuPeak:p.gpuPeak
+        let cores=CPUScale.system.cores
+        let name=cpu ? "CPU":"GPU"
+        let load=cpu ? p.cpu:p.gpu
+        let info=tr("有效测点 \(count) 个，最高 ","\(count) valid sensors, maximum ")+temp(peak ?? -1)
+        let loadInfo=cpu ? tr("整机 CPU 占用，按 \(cores) 核计算。","CPU utilization across \(cores) cores."):
+                            tr("GPU 瞬时利用率。","Instantaneous GPU utilization.")
+        let hint=mean==nil ? tr("暂无可靠的分区读数。","No separate zone reading."):info
+        return ReadingTile(icon:cpu ? "cpu":"display",label:name+tr(" 均温"," avg"),
+                           tint:cpu ? Palette.cpu(scheme == .dark):Palette.gpu(scheme == .dark),
+                           value:fmt(mean ?? -1),unit:"°C",caption:cpu ? tr("整机占用","Total"):tr("瞬时占用","Load"),
+                           detail:fmt(load,"%",digits:cpu ? 1:0),percent:load,explanation:hint+"\n"+loadInfo)
+    }
+    var body:some View {
+        let dark=scheme == .dark
+        let charge=min(4,Int(((p.batteryPercent ?? 0)/25).rounded()))*25
+        HStack(spacing:6) {
+            zone(true)
+            zone(false)
+            ReadingTile(icon:"battery.\(charge)percent",label:tr("电池温度","Battery"),
+                        tint:Palette.battery(dark),value:fmt(p.batteryMean ?? -1),unit:"°C",
+                        caption:tr("电量","Charge"),detail:fmt(p.batteryPercent ?? -1,"%",digits:0),
+                        percent:p.batteryPercent,explanation:tr("电池有效测点均温。","Mean battery temperature.")+" "+ui(p.battery))
+            ReadingTile(icon:"memorychip",label:tr("内存占用","RAM used"),
+                        tint:Palette.memory(dark),value:fmt(p.memoryPercent ?? -1),unit:"%",
+                        caption:"",detail:fmt(p.memoryPercent == nil ? -1:p.used)+" / "+fmt(Point.memoryGB," GB",digits:0),
+                        percent:p.memoryPercent,explanation:tr("已用内存占物理内存的比例。内存压力由 macOS 另外报告。","Used memory divided by physical RAM. macOS reports memory pressure separately."))
+        }
+    }
+}
+
+private struct TemperatureTrace:Identifiable {
+    let id:String
+    let tint:Color
+    let field:KeyPath<Point,Double?>
+}
+private extension Point {
+    var usablePeak:Double? {peak>0 && peak.isFinite ? peak:nil}
+    var usableMedian:Double? {median>0 && median.isFinite ? median:nil}
+}
+
+// Selection is by sensor timestamp, so new samples don't move the cursor
+// onto a different process. No interpolation through a missing sample.
+struct ThermalWindow {
     let values:[Point]
+    let combined:Bool
+    func high(_ p:Point)->Double? {
+        if combined {return p.usablePeak}
+        return [p.cpuMean,p.gpuMean,p.batteryMean].compactMap{$0}.max()
+    }
+    var peak:Point? {
+        var best:Point?
+        var highest = -Double.infinity
+        for p in values {
+            if let v=high(p),v>=highest {best=p;highest=v}
+        }
+        return best
+    }
+    func nearest(_ date:Date)->Date? {
+        guard let p=values.min(by:{abs($0.at.timeIntervalSince(date))<abs($1.at.timeIntervalSince(date))}),
+              abs(p.at.timeIntervalSince(date))<=5,high(p) != nil else {return nil}
+        return p.at
+    }
+}
+
+private struct ThermalPlot:View {
+    let window:ThermalWindow
     let minutes:Int
     let end:Date
+    let traces:[TemperatureTrace]
+    @Binding var focus:Date?
     var body:some View {
-        Chart {
-            ForEach(values.filter{$0.median>0}){ p in
-                LineMark(x:.value(tr("时间","Time"),p.at),y:.value(tr("中位 °C","Median °C"),p.median),series:.value(tr("类型","Series"),tr("中位数","Median")))
-                    .foregroundStyle(.teal).lineStyle(StrokeStyle(lineWidth:1.4,dash:[4,3]))
-            }
-            ForEach(values.filter{$0.peak>0}){ p in
-                LineMark(x:.value(tr("时间","Time"),p.at),y:.value(tr("最高 °C","Peak °C"),p.peak),series:.value(tr("类型","Series"),tr("最高","Peak")))
-                    .foregroundStyle(.orange).lineStyle(StrokeStyle(lineWidth:2))
-            }
-        }
-        .chartXScale(domain:end.addingTimeInterval(Double(-minutes*60))...end,
-                     range:.plotDimension(startPadding:20,endPadding:20))
-        .chartYScale(domain:0...max(100,ceil((values.map(\.peak).max() ?? 0)/10)*10))
-        .chartXAxis{
-            AxisMarks(values:.automatic(desiredCount:5)) { value in
-                AxisGridLine()
-                if let time=value.as(Date.self) {
-                    AxisValueLabel {Text(clockText(time,seconds:false)).fixedSize()}
+        let values=window.values
+        let all=traces.flatMap { line in values.compactMap{$0[keyPath:line.field]} }
+        let lo=min(20.0,floor((all.min() ?? 20)/20)*20)
+        let hi=max(80.0,ceil(((all.max() ?? 75)+2)/20)*20)
+        let span=Double(minutes*60)
+        let origin=end.addingTimeInterval(-span)
+        GeometryReader { geo in
+            let w=max(1,geo.size.width-33)
+            let h=max(1,geo.size.height-25)
+            Canvas { context,size in
+                func x(_ t:Date)->CGFloat {28+w*t.timeIntervalSince(origin)/span}
+                func y(_ v:Double)->CGFloat {5+h*(hi-v)/(hi-lo)}
+                for t in stride(from:lo,through:hi,by:20) {
+                    let level=y(t)
+                    context.fill(Path(CGRect(x:28,y:level,width:w,height:0.6)),with:.color(.secondary.opacity(0.24)))
+                    context.draw(Text(fmt(t,digits:0)).font(.system(size:10)).foregroundColor(.secondary),
+                                 at:CGPoint(x:22,y:level),anchor:.trailing)
                 }
-            }
-        }
-        .chartYAxis{
-            AxisMarks(values:.automatic(desiredCount:4)) { _ in AxisGridLine();AxisValueLabel() }
-        }
-        .frame(height:88)
+                for i in 0...4 {
+                    let date=origin.addingTimeInterval(span*Double(i)/4)
+                    let label=i==4 ? tr("现在","Now"):clockText(date,seconds:minutes==5)
+                    context.draw(Text(label).font(.system(size:10)).foregroundColor(.secondary),
+                                 at:CGPoint(x:28+w*CGFloat(i)/4,y:size.height-6),
+                                 anchor:i==0 ? .leading:(i==4 ? .trailing:.center))
+                }
+                if let focus,focus>=origin,focus<=end {
+                    context.fill(Path(CGRect(x:x(focus)-0.5,y:1,width:1,height:h+8)),with:.color(.primary.opacity(0.45)))
+                }
+                for trace in traces {
+                    var line=Path(),previous:Date?,last:CGPoint?,chosen:CGPoint?,length=0
+                    func dot(_ v:CGPoint,highlight:Bool=false) {
+                        if highlight {
+                            let ring=Path(ellipseIn:CGRect(x:v.x-5,y:v.y-5,width:10,height:10))
+                            context.fill(ring,with:.color(Color(nsColor:.windowBackgroundColor)))
+                            context.stroke(ring,with:.color(trace.tint),lineWidth:1.2)
+                        }
+                        let mark=Path(ellipseIn:CGRect(x:v.x-2.7,y:v.y-2.7,width:5.4,height:5.4))
+                        context.fill(mark,with:.color(trace.tint))
+                    }
+                    for point in values {
+                        guard let value=point[keyPath:trace.field] else {
+                            if length==1,let last {dot(last)}
+                            length=0;previous=nil;last=nil
+                            continue
+                        }
+                        let loc=CGPoint(x:x(point.at),y:y(value))
+                        if point.at==focus {chosen=loc}
+                        if let previous,point.at.timeIntervalSince(previous)<=15 {line.addLine(to:loc)}
+                        else {
+                            if length==1,let last {dot(last)}
+                            length=0
+                            line.move(to:loc)
+                        }
+                        length+=1;last=loc;previous=point.at
+                    }
+                    context.stroke(line,with:.color(trace.tint),style:StrokeStyle(lineWidth:1.9,lineCap:.round,lineJoin:.round))
+                    if let last {dot(last)}
+                    if let chosen {dot(chosen,highlight:true)}
+                }
+                if all.isEmpty {
+                    context.draw(Text(tr("暂无读数","No readings for this view")).font(.caption),at:CGPoint(x:size.width/2,y:h/2))
+                }
+            }.contentShape(Rectangle())
+                .gesture(DragGesture(minimumDistance:0).onChanged{ drag in
+                    let position=min(1,max(0,(drag.location.x-28)/w))
+                    focus=window.nearest(origin.addingTimeInterval(position*span))
+                })
+        }.frame(height:98)
+        .accessibilityLabel(tr("温度趋势，近 \(minutes) 分钟","Temperature trend, last \(minutes) minutes"))
+        .accessibilityValue(traces.map{ trace in
+            trace.id+" "+temp(values.compactMap{$0[keyPath:trace.field]}.max() ?? -1)
+        }.joined(separator:", "))
+        .help(tr("点击或沿曲线拖动，查看同一时刻的读数和应用。","Click or drag along the chart to inspect readings and apps."))
     }
 }
 
@@ -59,8 +238,9 @@ struct ClockReadout:View {
     @State private var details=false
     private var r:ClockActivity {tracker.reading}
     private var isCPU:Bool {tracker.chip == .cpu}
-    private var tint:Color {isCPU ? .teal:.blue}
-    private var statusColor:Color {r.limited==nil ? .secondary : r.detected ? .orange:.teal}
+    @Environment(\.colorScheme) private var scheme
+    private var tint:Color {isCPU ? Palette.cpu(scheme == .dark):Palette.gpu(scheme == .dark)}
+    private var statusColor:Color {r.limited==nil ? .secondary : r.detected ? .orange:tint}
     private var caption:String {
         let label=isCPU ? tr("限频信号","Limit"):tr("热降频","Throttle")
         guard r.interval>0 else {return label}
@@ -69,9 +249,9 @@ struct ClockReadout:View {
     }
 
     private func metric(_ name:String,_ value:String,_ color:Color)->some View {
-        VStack(alignment:.leading,spacing:4) {
+        VStack(alignment:.leading,spacing:2) {
             Text(name).font(.caption).foregroundStyle(.secondary)
-            Text(value).font(.system(size:15,weight:.semibold,design:.rounded)).foregroundStyle(color)
+            Text(value).font(.system(size:13,weight:.semibold,design:.rounded)).foregroundStyle(color)
         }.lineLimit(1).minimumScaleFactor(0.78).frame(maxWidth:.infinity,alignment:.leading)
             .accessibilityElement(children:.combine)
     }
@@ -132,8 +312,55 @@ struct ClockReadout:View {
                     group("超级核",r.cpu?.superCores,r.cpu?.superMHz)
                 }.padding(.trailing,22)
             }
-        }.padding(.vertical,8).padding(.horizontal,10)
+        }.padding(.vertical,7).padding(.horizontal,10)
             .background(tint.opacity(0.065),in:RoundedRectangle(cornerRadius:10))
+    }
+}
+
+private struct FanReadings:View {
+    let point:Point
+    @Environment(\.colorScheme) private var scheme
+
+    private func duct(_ label:String, _ value:Double?, key:String)->some View {
+        HStack(spacing:5) {
+            Image(systemName:"wind").font(.callout).accessibilityHidden(true)
+            Text(label).font(.callout.weight(.medium)).foregroundStyle(.primary)
+            Spacer(minLength:2)
+            Text(temp(value ?? -1)).font(.system(size:14,weight:.semibold,design:.rounded))
+        }
+        .foregroundStyle(value == nil ? Color.secondary:Palette.cpu(scheme == .dark))
+        .lineLimit(1).minimumScaleFactor(0.85)
+        .accessibilityElement(children:.combine)
+        .help(tr("SMC \(key) · 风道内壁附近的传感器。与风扇编号无对应关系，缺测显示 —。",
+                 "SMC \(key) · Near the airflow channel wall. Independent of fan numbering. A dash means no reading."))
+    }
+
+    var body:some View {
+        VStack(spacing:5) {
+            if point.hasDuctReading {
+                HStack(spacing:12) {
+                    duct(tr("左风道附近","Left duct vicinity"),point.leftDuctC,key:"TaLW")
+                    Divider().frame(height:13)
+                    duct(tr("右风道附近","Right duct vicinity"),point.rightDuctC,key:"TaRW")
+                }
+                Divider()
+            }
+            Grid(alignment:.leading,horizontalSpacing:12,verticalSpacing:4) {
+                ForEach(point.fans.indices,id:\.self) { i in
+                    let f=point.fans[i]
+                    GridRow {
+                        Text(tr("风扇 \(i+1)","Fan \(i+1)")).fontWeight(.medium)
+                        Text(ui(f.state)).foregroundStyle(f.actual>0 ? Color.teal : Color.secondary)
+                        Spacer()
+                        Text(tr("实际","Actual")).foregroundStyle(.secondary)
+                        Text(rpm(f.actual)).fontWeight(.semibold).frame(minWidth:38,alignment:.trailing)
+                        Text(tr("目标","Target")).foregroundStyle(.secondary)
+                        Text(rpm(f.target)).frame(minWidth:38,alignment:.trailing)
+                    }
+                }
+            }.font(.system(size:12))
+        }.padding(.vertical,6).padding(.horizontal,10).frame(maxWidth:.infinity)
+            .background(.quaternary.opacity(0.5),in:RoundedRectangle(cornerRadius:10))
     }
 }
 
@@ -143,54 +370,111 @@ struct ThermalPane:View {
     @State private var minutes=5
     @State private var marked=false
     private var values:[Point]{monitor.last(Double(minutes*60))}
-    var body:some View{
-        VStack(alignment:.leading,spacing:10){
-            HStack(spacing:9){
-                HStack(spacing:3){ Image(systemName:"minus").foregroundStyle(.orange);Text(tr("最高","Peak")) }
-                HStack(spacing:3){ Image(systemName:"ellipsis").foregroundStyle(.teal);Text(tr("中位 ","Median ")+temp(p.median)) }
-                Spacer()
-                Text(tr("5 分钟均值 ","5m avg ")+temp(monitor.average)).foregroundStyle(.secondary)
+    @State private var combined=false
+    @Environment(\.colorScheme) private var scheme
+    private var traces:[TemperatureTrace] {
+        if combined {
+            return [TemperatureTrace(id:tr("最高","Peak"),tint:.orange,field:\.usablePeak),
+                    TemperatureTrace(id:tr("中位","Median"),tint:.teal,field:\.usableMedian)]
+        }
+        let dark=scheme == .dark
+        return [TemperatureTrace(id:"CPU",tint:Palette.cpu(dark),field:\.cpuMean),
+                TemperatureTrace(id:"GPU",tint:Palette.gpu(dark),field:\.gpuMean),
+                TemperatureTrace(id:tr("电池","Battery"),tint:Palette.battery(dark),field:\.batteryMean)]
+    }
+    @Binding var focus:Date?
+    @State private var showingTop=false
+    private func summary(_ point:Point)->some View {
+        HStack(spacing:6) {
+            Label(clockText(point.at),systemImage:"clock.arrow.circlepath")
+                .font(.caption.weight(.medium)).fixedSize()
+            if let top=monitor.recentTops[point.at],let row=top.rows.first {
+                Button {showingTop=true} label:{
+                    HStack(spacing:4) {
+                        Text(tr("CPU 占用最高","Top CPU")).foregroundStyle(.secondary).fixedSize()
+                        Text(ui(row.name)).truncationMode(.middle)
+                        Text(tr("占整机 ","Total ")+CPUScale.system.shareText(row.cpu)).fontWeight(.semibold).fixedSize()
+                        Image(systemName:"chevron.down").font(.caption2)
+                    }
+                }.buttonStyle(.plain)
+                    .help(tr("显示同期 CPU 前三，百分比为整机占比。","Show the top three by CPU. Percent of total capacity."))
+                    .popover(isPresented:$showingTop){Rankings(top:top).frame(width:358).padding(12)}
+            } else {
+                Text(tr("无同步应用数据","No aligned app data")).foregroundStyle(.secondary)
+            }
+            Spacer(minLength:1)
+            Button(tr("返回实时","Go live")){focus=nil}.fixedSize()
+        }.lineLimit(1).font(.callout).controlSize(.small)
+    }
+    private func controls(_ window:ThermalWindow)->some View {
+        HStack(spacing:6) {
+            if combined {
+                Text(tr("中位 ","Median ")+temp(p.median))
+                Text(tr("5 分均峰 ","5m avg peak ")+temp(monitor.average))
+            } else if window.peak==nil {
+                Button(tr("查看综合温度","View chip temperature")){combined=true}.controlSize(.small)
+            } else {
+                Label(tr("拖动曲线查看当时的应用","Drag to inspect apps"),systemImage:"hand.draw")
+            }
+            Spacer(minLength:2)
+            if let peak=window.peak,let high=window.high(peak) {
+                let name=combined ? "":(peak.cpuMean==high ? "CPU ":(peak.gpuMean==high ? "GPU ":tr("电池 ","Battery ")))
+                Button {focus=peak.at} label:{
+                    Label(tr("回看 ","Review ")+name+tr("峰值 ","peak ")+temp(high),systemImage:"arrow.up.right.circle")
+                }.controlSize(.small)
+            }
+        }.lineLimit(1).minimumScaleFactor(0.82).font(.caption).foregroundStyle(.secondary)
+    }
+    private var graph:some View {
+        let window=ThermalWindow(values:values,combined:combined)
+        let selected=window.values.first{$0.at==focus}
+        return VStack(spacing:6) {
+            HStack(spacing:5) {
+                Picker(tr("温度来源","Temperature source"),selection:$combined) {
+                    Text(tr("分区","Zones")).tag(false)
+                    Text(tr("综合","Chip")).tag(true)
+                }.labelsHidden().pickerStyle(.segmented).frame(width:92).controlSize(.small)
+                Spacer(minLength:1)
+                ForEach(traces) { trace in
+                    HStack(spacing:3) {
+                        Capsule().fill(trace.tint).frame(width:9,height:3)
+                        Text(trace.id).font(.caption.weight(.medium))
+                        if let selected {
+                            Text(fmt(selected[keyPath:trace.field] ?? -1,"°")).font(.caption.bold()).foregroundStyle(trace.tint)
+                        }
+                    }
+                }
+                if selected == nil {Text("°C").font(.caption).foregroundStyle(.secondary)}
+                Spacer(minLength:1)
                 Picker(tr("范围","Range"),selection:$minutes){
                     Text(tr("5 分","5m")).tag(5);Text(tr("30 分","30m")).tag(30)
-                }.labelsHidden().pickerStyle(.segmented).frame(width:105)
-            }.font(.caption)
-            .help(tr("橙线是每次最高测点，绿线是所有有效读数的中位数。5 分钟内的最高测点取均值。","Orange shows the hottest reading, green the median. The average uses the last five minutes of peak readings."))
-            ThermalPlot(values:values,minutes:minutes,end:p.at)
+                }.labelsHidden().pickerStyle(.segmented).frame(width:86).controlSize(.small)
+            }.lineLimit(1).minimumScaleFactor(0.8)
+            ThermalPlot(window:window,minutes:minutes,end:p.at,traces:traces,focus:$focus)
+            Group {
+                if let selected {summary(selected)}
+                else {controls(window)}
+            }.frame(height:22)
+        }
+        .onChange(of:minutes){focus=nil}
+        .onChange(of:combined){focus=nil}
+        .padding(.horizontal,8).padding(.vertical,6)
+        .background(Color(nsColor:.controlBackgroundColor).opacity(0.65),in:RoundedRectangle(cornerRadius:11))
+    }
+    var body:some View{
+        VStack(alignment:.leading,spacing:8){
+            graph
             HStack(spacing:10){
-                if p.cpuPeak != nil || p.gpuPeak != nil {
-                    Text("CPU "+temp(p.cpuPeak ?? -1))
-                    Text("GPU "+temp(p.gpuPeak ?? -1))
-                } else {
-                    Text(tr("芯片综合测点 · 无 CPU / GPU 分区读数","Chip sensors only · no CPU/GPU split")).foregroundStyle(.secondary)
-                }
-                Spacer()
-                Text(p.gpuState.map{tr("GPU 档位 P\($0)","GPU state P\($0)")} ?? tr("GPU 档位 —","GPU state —")).fontWeight(.medium)
-            }.font(.caption)
-                .help(tr("显示采样区间内 GPU 活跃时间最长的档位。档位不等同于工作频率。未标明 CPU 或 GPU 的测点只计入整机统计。","The most active GPU performance state can span several clock speeds. Unlabelled sensors count only in the chip total."))
-            HStack{
                 Label(tr("风扇","Fans"),systemImage:"fan").font(.headline)
                 Spacer()
+                Text(p.gpuState.map{tr("GPU 档位 P\($0)","GPU state P\($0)")} ?? tr("GPU 档位 —","GPU state —")).font(.caption).foregroundStyle(.secondary)
                 Text(tr("系统自动调速 · RPM","System controlled · RPM")).font(.caption).foregroundStyle(.secondary)
             }
             if p.fans.isEmpty {
                 Text(p.fanCount==0 ? tr("这台 Mac 未配备风扇","No fans reported on this Mac") : tr("转速暂不可用，无法判断是否停转。","No fan reading. Fan motion is unknown."))
                     .foregroundStyle(.secondary).frame(height:62)
             } else {
-                Grid(alignment:.leading,horizontalSpacing:12,verticalSpacing:8) {
-                    ForEach(p.fans.indices,id:\.self) { i in
-                        let f=p.fans[i]
-                        GridRow{
-                            Text(tr("风扇 \(i+1)","Fan \(i+1)")).fontWeight(.medium)
-                            Text(ui(f.state)).foregroundStyle(f.actual>0 ? Color.teal : Color.secondary)
-                            Spacer()
-                            Text(tr("实际","Actual")).foregroundStyle(.secondary)
-                            Text(rpm(f.actual)).fontWeight(.semibold).frame(minWidth:38,alignment:.trailing)
-                            Text(tr("目标","Target")).foregroundStyle(.secondary)
-                            Text(rpm(f.target)).frame(minWidth:38,alignment:.trailing)
-                        }
-                    }
-                }.font(.system(size:13)).padding(10).frame(maxWidth:.infinity)
-                    .background(.quaternary.opacity(0.5),in:RoundedRectangle(cornerRadius:10))
+                FanReadings(point:p)
             }
             if let w=monitor.fanWarnings.first {
                 Label(eventText("转速",w),systemImage:"exclamationmark.triangle").foregroundStyle(.orange)
@@ -209,7 +493,7 @@ struct ThermalPane:View {
             HStack {
                 VStack(alignment:.leading,spacing:3){
                     Text(tr("\(p.count) 条测点读数 · \(p.battery)","\(p.count) readings · \(ui(p.battery))")).foregroundStyle(.secondary)
-                    Text(marked ? tr("体感已标记，可在「记录」查看。","Saved. See Events.") : tr("芯片读数不代表键盘或底壳温度。","Chip readings do not measure the case.")).foregroundStyle(.secondary)
+                    Text(marked ? tr("体感已标记，可在「记录」查看。","Saved. See Events.") : tr("内部测点不代表键盘或外壳表面温度。","Internal sensors do not measure surface temperatures.")).foregroundStyle(.secondary)
                 }.font(.caption)
                 Spacer()
                 Menu {
@@ -245,7 +529,7 @@ struct PressureBadge:View {
         Button {details=true} label:{
             HStack(spacing:4) {
                 Image(systemName:"memorychip")
-                Text(tr("内存压力 · ","Memory · ")+(pressure.map{ui($0.title)} ?? tr("未知","Unknown"))).foregroundStyle(.primary)
+                Text(tr("内存压力 · ","Pressure · ")+(pressure.map{ui($0.title)} ?? tr("未知","Unknown"))).foregroundStyle(.primary)
                 Image(systemName:"info.circle").font(.caption)
             }.foregroundStyle(tint)
         }.buttonStyle(.plain).font(.callout).help(tr("查看内存压力和处理建议","View memory pressure and advice"))
@@ -499,15 +783,17 @@ struct CheckPane:View{
 
 struct Panel:View {
     @ObservedObject private var language=InterfaceLanguage.shared
+    @Environment(\.colorScheme) private var colorScheme
     @ObservedObject var monitor:Monitor
     @ObservedObject var job:Inspection
     @State var pane:Pane = .heat
+    @State var focus:Date? = nil
     @State private var background=true
     @State private var appSort=0
     var onClose:(()->Void)? = nil
     private var availableHeight:CGFloat {
         let h=(NSScreen.main?.visibleFrame.height ?? 800)-72
-        return min(max(h,330),770)
+        return min(max(h,330),job.active ? 760:708)
     }
     var body:some View {
         ViewThatFits(in:.vertical) {
@@ -519,24 +805,13 @@ struct Panel:View {
         .id(language.english)
     }
     var bodyContent:some View {
-        VStack(alignment:.leading,spacing:10){
+        VStack(alignment:.leading,spacing:8){
             if let s=monitor.sample {
                 let p=s.point
-                HStack {
-                    Label(tr("脉温","HeatTrail"),systemImage:"waveform.path.ecg").font(.title2.bold())
-                    Spacer()
-                    PressureBadge(pressure:p.pressure)
-                    Divider().frame(height:14)
-                    Label(tr("热状态 · ","Thermal · ")+ui(thermalTitles[p.heat]),systemImage:p.heat==0 ? "checkmark.circle.fill":"thermometer.medium")
-                        .font(.callout).foregroundStyle(p.heat>0 ? Color.orange : .green)
-                    if let close=onClose {
-                        Button(action:close){ Image(systemName:"xmark.circle.fill").foregroundStyle(.secondary) }
-                            .buttonStyle(.plain).help(tr("收起面板（Esc）","Hide panel (Esc)")).accessibilityLabel(tr("收起面板","Hide panel"))
-                    }
-                }
+                HeatBanner(p:p,close:onClose)
                 if p.peak<=0 {
                     HStack {
-                        Label(tr("暂时读不到温度，正自动重试。","Temperature unavailable. Retrying automatically."),systemImage:"thermometer.medium")
+                        Label(tr("综合测点暂不可用，正自动重试。","Chip reading unavailable. Retrying."),systemImage:"thermometer.medium")
                             .foregroundStyle(.secondary)
                         Spacer()
                         Button(tr("重试","Retry")){monitor.tick()}
@@ -549,13 +824,7 @@ struct Panel:View {
                         Button(job.stopping ? tr("停止中…","Stopping…") : tr("停止验机","Stop test"),role:.destructive){job.stop()}.disabled(job.stopping)
                     }.padding(8).background(.orange.opacity(0.11),in:RoundedRectangle(cornerRadius:8))
                 }
-                HStack(spacing:7){
-                    Stat(tr("芯片最高测点","Hottest sensor"),temp(p.peak),.orange)
-                    Stat(tr("整机 CPU · \(CPUScale.system.cores) 核","CPU · \(CPUScale.system.cores) cores"),fmt(p.cpu,"%"),.teal)
-                        .help(tr("所有核心合计的忙碌时间占比，100% 表示全部用满。","Busy time across all cores. 100% means all cores are busy."))
-                    Stat(tr("GPU 瞬时","GPU now"),fmt(p.gpu,"%",digits:0),.blue)
-                    Stat(tr("内存 / \(ProcessInfo.processInfo.physicalMemory>>30) GB","RAM / \(ProcessInfo.processInfo.physicalMemory>>30) GB"),fmt(p.used," GB"),.indigo)
-                }
+                SensorOverview(p:p)
                 Button {
                     appSort=0
                     background=false
@@ -568,7 +837,7 @@ struct Panel:View {
                             Spacer(minLength:4)
                             Text(tr("单核 ","1 core ")+fmt(item.cpu,"%")).fixedSize()
                             Text(tr("≈ 占整机 ","≈ Total ")+CPUScale.system.shareText(item.cpu)).fontWeight(.semibold)
-                                .foregroundStyle(.teal).fixedSize()
+                                .foregroundStyle(Palette.cpu(colorScheme == .dark)).fixedSize()
                         } else {
                             Spacer()
                             Text(tr("应用数据暂不可用","App data unavailable")).foregroundStyle(.secondary)
@@ -576,22 +845,23 @@ struct Panel:View {
                         Image(systemName:"chevron.right").font(.caption).foregroundStyle(.secondary)
                     }.lineLimit(1).font(.callout).contentShape(Rectangle())
                 }.buttonStyle(.plain).help(tr("查看所有应用，包括前台应用。","Show all apps, including the foreground app. ")+CPUScale.system.explanation)
-                VStack(spacing:6){
+                VStack(spacing:4){
                     ClockReadout(tracker:monitor.processor)
                     ClockReadout(tracker:monitor.graphics)
                 }
                 Picker(tr("查看","View"),selection:$pane){
                     ForEach(Pane.allCases,id:\.self){i in Text(ui(i.rawValue)).tag(i)}
-                }.labelsHidden().pickerStyle(.segmented)
+                }.labelsHidden().pickerStyle(.segmented).frame(maxWidth:.infinity).onChange(of:pane){focus=nil}
                 Group {
                     switch pane {
-                    case .heat:ThermalPane(monitor:monitor,p:p)
+                    case .heat:ThermalPane(monitor:monitor,p:p,focus:$focus)
                     case .apps:AppsPane(monitor:monitor,sample:s,sort:$appSort,background:$background)
                     case .events:EventsPane(monitor:monitor)
                     case .day:HistoryPane(monitor:monitor)
+                    case .ssd:SSDPane(health:monitor.ssd)
                     case .check:CheckPane(job:job,point:p)
                     }
-                }.frame(minHeight:310,alignment:.top)
+                }.frame(minHeight:300,alignment:.top)
                 if !monitor.storageWarning.isEmpty {Text(ui(monitor.storageWarning)).font(.caption).foregroundStyle(.orange)}
                 Divider()
                 HStack {
@@ -605,7 +875,7 @@ struct Panel:View {
                     Spacer()
                     LoginControl()
                     Spacer()
-                    Text(clockText(p.at)).font(.caption).foregroundStyle(.secondary)
+                    Text(monitor.sample.map{clockText($0.point.at)} ?? "—").font(.caption).foregroundStyle(.secondary)
                     Spacer()
                     Button(tr("退出脉温","Quit")){NSApp.terminate(nil)}.disabled(job.active)
                         .help(tr("验机时请先停止测试。","Stop the test before quitting."))
@@ -618,6 +888,6 @@ struct Panel:View {
                     if let close=onClose {Button(tr("收起","Close"),action:close)}
                 }
             }
-        }.padding(16).fixedSize(horizontal:false,vertical:true)
+        }.padding(12).fixedSize(horizontal:false,vertical:true)
     }
 }

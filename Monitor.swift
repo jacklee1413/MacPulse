@@ -78,13 +78,23 @@ struct Point: Identifiable, Codable {
     let heat, fanCount, count, plugged, charging: Int
     // Optional so saved 2.0 events remain readable.
     let cpuPeak, gpuPeak: Double?
+    let cpuMean, gpuMean, batteryMean, batteryPercent: Double?
+    let cpuSensors, gpuSensors, batterySensors: Int?
+    let leftDuctC, rightDuctC: Double?
+    var hasDuctReading:Bool {leftDuctC != nil || rightDuctC != nil}
+    static let memoryGB=Double(ProcessInfo.processInfo.physicalMemory)/1_073_741_824
+    static func percent(used:Double,total:Double)->Double? {
+        guard total.isFinite,total>0,used.isFinite,used>=0,used<=total else {return nil}
+        return 100*used/total
+    }
+    var memoryPercent:Double? { Self.percent(used:used,total:Self.memoryGB) }
     let gpuState: Int?
     let pressure: MemoryPressure?
     var id: Date { at }
     var fans: [FanValue] {
         Array([FanValue(actual:rpm1,target:target1),FanValue(actual:rpm2,target:target2)].prefix(max(0,fanCount)))
     }
-    static func capture() -> Point { Point(pulseSample(),pressure:MemoryPressure.read()) }
+    static func capture() -> Point { Point(pulseDashboardSample(),pressure:MemoryPressure.read()) }
     init(_ value: PulseData, at date: Date = Date(),pressure:MemoryPressure? = nil) {
         self.pressure=pressure
         at=date;peak=value.peak;median=value.median;cpu=value.cpu;gpu=value.gpu;used=value.ramGB
@@ -92,6 +102,18 @@ struct Point: Identifiable, Codable {
         rpm1=value.rpm1;rpm2=value.rpm2;target1=value.target1;target2=value.target2
         heat=max(0,min(3,Int(value.thermal)));fanCount=Int(value.fans);count=Int(value.sensorCount)
         plugged=Int(value.external);charging=Int(value.charging)
+        func zone(_ t:Double,_ count:Int32)->Double? {
+            count>0 && t>5 && t<125 ? t:nil
+        }
+        leftDuctC=zone(value.leftDuctC,value.fans)
+        rightDuctC=zone(value.rightDuctC,value.fans)
+        cpuMean=zone(value.cpuMean,value.cpuSensors)
+        gpuMean=zone(value.gpuMean,value.gpuSensors)
+        batteryMean=value.batteryMean<90 ? zone(value.batteryMean,value.batterySensors):nil
+        cpuSensors=cpuMean == nil ? nil:Int(value.cpuSensors)
+        gpuSensors=gpuMean == nil ? nil:Int(value.gpuSensors)
+        batterySensors=batteryMean == nil ? nil:Int(value.batterySensors)
+        batteryPercent=(0...100).contains(value.batteryPercent) ? value.batteryPercent:nil
         cpuPeak=value.cpuPeak > 0 ? value.cpuPeak : nil
         gpuPeak=value.gpuPeak > 0 ? value.gpuPeak : nil
         gpuState=value.gpuState > 0 ? Int(value.gpuState) : nil
@@ -183,10 +205,13 @@ enum Storage {
 }
 
 final class Monitor: ObservableObject {
+    let ssd:SSDMonitor
     let graphics=ClockTracker(.gpu),processor=ClockTracker(.cpu)
     private var limitsDirty=false
     @Published var sample: Sample?
     @Published var history=[Point]()
+    // Hold only the aligned top three alongside the in-memory 30-minute plot.
+    private(set) var recentTops=[Date:TopApps]()
     @Published private(set) var trail=DayTrail()
     @Published private(set) var trailUnavailable=false
     private var trailStore:TrailStore?
@@ -208,6 +233,7 @@ final class Monitor: ObservableObject {
     static let retention = 240
     init(start: Bool = true, folder: URL? = Storage.base, now:Date=Date()) {
         self.folder=folder
+        ssd=SSDMonitor(folder:folder)
         if let folder {
             do {
                 let store=try TrailStore(folder:folder)
@@ -236,6 +262,7 @@ final class Monitor: ObservableObject {
     }
     deinit { timer?.invalidate() }
     func tick(){
+        ssd.poll()
         guard !busy else {return}; busy=true
         // A slow process listing must never delay a temperature reading.
         if !collecting {
@@ -271,6 +298,7 @@ final class Monitor: ObservableObject {
         let updated=Sample(point:point,apps:items,appsAt:at)
         sample=updated
         guard let top=TopApps(updated) else {return}
+        recentTops[point.at]=top
         trail.attach(updated)
         var changed=false
         for i in events.indices where events[i].point.at==point.at && events[i].top != top {
@@ -305,6 +333,7 @@ final class Monitor: ObservableObject {
         }
     }
     func flush(){
+        ssd.flush()
         if limitsDirty {saveEvents()}
         if let current=trail.minutes.last {persist(current)}
         writer.sync {}
@@ -347,12 +376,17 @@ final class Monitor: ObservableObject {
         let p=s.point,old=sample?.point,now=p.at,previous=events.first?.id
         let gap=old.map{now.timeIntervalSince($0.at)} ?? 0
         if gap>15 || gap<0 {
-            since.removeAll(); fanSince.removeAll(); history.removeAll()
+            since.removeAll(); fanSince.removeAll(); history.removeAll(); recentTops.removeAll()
             activeRise=nil
         }
         sample=s
         if let closed=trail.record(s) {persist(closed)}
-        history.append(p);history.removeAll {now.timeIntervalSince($0.at)>1800}
+        recentTops[p.at]=TopApps(s)
+        history.append(p)
+        while let first=history.first,now.timeIntervalSince(first.at)>1800 {
+            recentTops[first.at]=nil
+            history.removeFirst()
+        }
         var next=[String:Date](),ns=[Notice]()
         let existing=Set(notices.map(\.id))
         for a in s.apps where a.id != front && a.id != "脉温验机" {

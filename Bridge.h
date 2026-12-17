@@ -6,8 +6,12 @@ typedef struct {
     int sensorCount, fans, thermal, external, charging, lidClosed;
     double cpuPeak, gpuPeak;
     int gpuState;
+    double cpuMean, gpuMean, batteryMean, batteryPercent;
+    int cpuSensors, gpuSensors, batterySensors;
+    double leftDuctC, rightDuctC;
 } PulseData;
 PulseData pulseSample(void);
+PulseData pulseDashboardSample(void);
 double usage(void), ram(void);
 
 // A negative reading is unavailable. Zero MHz denotes a fully idle GPU.
@@ -32,3 +36,11 @@ void cpuClockReset(void);
 CPUCoreSample cpuCoreEvaluate(double seconds, const long long *ticks, const double *table, int n);
 CPUClockData cpuClockEvaluate(double seconds, const CPUCoreSample *cores, int perCluster,
                              const CPUTrigger *triggers, int count);
+
+// Identifier is a truncated digest. The serial number never leaves the reader.
+typedef struct {
+    unsigned long long identity[2], unsafeShutdowns, mediaErrors, powerCycles, powerOnHours;
+    unsigned int warning;
+    int valid, hasPowerOnHours;
+} SSDData;
+SSDData ssdRead(void);

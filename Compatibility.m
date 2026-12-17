@@ -19,12 +19,18 @@ int main(void){@autoreleasepool{
     sleep(2);
     CPUClockData cpu=cpuClockRead();
     GPUClockData gpu=gpuClockRead();
-    PulseData p=pulseSample();
+    PulseData p=pulseDashboardSample();
+    SSDData ssd=ssdRead();
     NSOperatingSystemVersion os=NSProcessInfo.processInfo.operatingSystemVersion;
     NSDictionary *summary=@{
         @"model":property("hw.model"), @"chip":property("machdep.cpu.brand_string"),
         @"macOS":[NSString stringWithFormat:@"%ld.%ld.%ld",(long)os.majorVersion,(long)os.minorVersion,(long)os.patchVersion],
         @"temperature":p.sensorCount>0 && p.peak>0 ? @"reported":@"unknown",
+        @"cpu_temperature":p.cpuSensors>0 ? @"reported":@"unknown",
+        @"gpu_temperature":p.gpuSensors>0 ? @"reported":@"unknown",
+        @"battery_temperature":p.batterySensors>0 ? @"reported":@"unknown",
+        @"ssd_smart":ssd.valid ? @"reported":@"unknown",
+        @"ssd_power_on_hours":ssd.valid && ssd.hasPowerOnHours ? @"reported":@"unknown",
         @"fan_count":p.fans>=0 ? @(p.fans):@"unknown",
         @"fan_1_actual_target":p.fans>0?state(MIN(p.rpm1,p.target1)):@"n/a",
         @"fan_2_actual_target":p.fans>1?state(MIN(p.rpm2,p.target2)):@"n/a",

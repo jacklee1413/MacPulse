@@ -11,6 +11,65 @@ enum MenuReading {
     }
 }
 
+// The two-row status image is a monochrome template. macOS supplies
+// contrast for highlighted, light, dark and translucent menu bars.
+struct MenuGrid:Equatable {
+    let cpu,gpu,battery,memory,ramLabel:String
+    let charge:Int?
+    let warning,testing:Bool
+    init(_ point:Point?, now:Date=Date(), warning:Bool=false, testing:Bool=false) {
+        let p=point.flatMap{abs(now.timeIntervalSince($0.at)) < 16 ? $0:nil}
+        let missing=point == nil ? "…":"—"
+        func degrees(_ v:Double?)->String { v.map{fmt($0,"°",digits:0)} ?? missing }
+        cpu=degrees(p?.cpuMean)
+        gpu=degrees(p?.gpuMean)
+        battery=degrees(p?.batteryMean)
+        memory=p?.memoryPercent.map{fmt($0,"%",digits:0)} ?? missing
+        charge=p?.batteryPercent.map{Int($0.rounded())}
+        ramLabel=tr("内存","RAM")
+        self.warning=warning
+        self.testing=testing
+    }
+    var summary:String {
+        let status=(testing ? tr("验机中，","Test running, "):"")+(warning ? tr("系统提醒，","Warning, "):"")
+        return status+tr("CPU 均温 \(cpu)，GPU 均温 \(gpu)，电池 \(battery)，内存 \(memory)",
+                         "CPU average \(cpu), GPU average \(gpu), battery \(battery), RAM \(memory)")
+    }
+    var width:CGFloat {warning || testing ? 121:111}
+    func image()->NSImage {
+        let image=NSImage(size:NSSize(width:width,height:20),flipped:false){ _ in
+            let offset:CGFloat=warning || testing ? 10:0
+            func text(_ string:String,_ left:CGFloat,_ mid:CGFloat,_ right:Bool=false,_ bold:Bool=false){
+                let font=NSFont.monospacedDigitSystemFont(ofSize:9.5,weight:bold ? .semibold:.medium)
+                let attributes:[NSAttributedString.Key:Any]=[.font:font,.foregroundColor:NSColor.black]
+                let size=(string as NSString).size(withAttributes:attributes)
+                (string as NSString).draw(at:NSPoint(x:left-(right ? size.width:0),y:mid-round(size.height/2)),withAttributes:attributes)
+            }
+            if warning { text("!",2,testing ? 15:10,false,true) }
+            if testing { text("●",0,warning ? 5:10) }
+            NSColor.black.withAlphaComponent(0.4).setFill()
+            NSBezierPath(rect:NSRect(x:offset+53,y:1,width:1,height:18)).fill()
+            text("CPU",offset,15); text(cpu,offset+49,15,true,true)
+            text("GPU",offset,5); text(gpu,offset+49,5,true,true)
+            NSColor.black.setStroke()
+            let cell=NSBezierPath(roundedRect:NSRect(x:offset+59.5,y:11.5,width:14,height:7),xRadius:1.5,yRadius:1.5)
+            cell.lineWidth=1.1
+            cell.stroke()
+            NSColor.black.setFill()
+            if let charge,charge>0 {
+                let fill=NSRect(x:offset+61,y:13,width:max(1,11*CGFloat(charge)/100),height:4)
+                NSBezierPath(roundedRect:fill,xRadius:0.6,yRadius:0.6).fill()
+            }
+            NSBezierPath(roundedRect:NSRect(x:offset+75,y:13.5,width:1.5,height:3),xRadius:0.7,yRadius:0.7).fill()
+            text(battery,offset+110,15,true,true)
+            text(ramLabel,offset+58,5); text(memory,offset+110,5,true,true)
+            return true
+        }
+        image.isTemplate=true
+        return image
+    }
+}
+
 @MainActor final class LoginSettings: ObservableObject {
     static let shared=LoginSettings()
     @Published private(set) var enabled=false
@@ -95,6 +154,9 @@ private final class ReadingsPanel:NSPanel {
     private var loginLaunch=false
     private var refreshes=0
     private var clicked=0
+    private static let modeKey="PulseCompactMenu"
+    private lazy var compact=testing ? false:UserDefaults.standard.bool(forKey:Self.modeKey)
+    private var lastGrid:MenuGrid?
     private var isOpen:Bool {panel?.isVisible == true}
 
     func applicationWillFinishLaunching(_ notification:Notification) {
@@ -127,6 +189,9 @@ private final class ReadingsPanel:NSPanel {
             if value != nil {self.refreshes+=1}
             self.refreshButton()
         }.store(in:&subscriptions)
+        InterfaceLanguage.shared.$english.receive(on:RunLoop.main).sink { [weak self] _ in
+            self?.refreshButton()
+        }.store(in:&subscriptions)
         job.$active.receive(on:RunLoop.main).sink { [weak self] _ in self?.refreshButton() }.store(in:&subscriptions)
         let t=Timer(timeInterval:5,repeats:true){ [weak self] _ in
             Task { @MainActor in self?.refreshButton() }
@@ -144,18 +209,64 @@ private final class ReadingsPanel:NSPanel {
         refreshButton()
         monitor.processor.restart()
         monitor.graphics.restart()
+        monitor.ssd.poll(force:true)
         monitor.tick()
     }
     private func refreshButton(){
         guard let button=item?.button else {return}
         let p=monitor.sample?.point
         let warning=(p?.heat ?? 0)>=2 || !monitor.fanWarnings.isEmpty
-        let title=(job.active ? "◉ " : "")+(warning ? "⚠︎ " : "")+MenuReading.title(p)
-        if button.title != title {button.title=title}
-        button.setAccessibilityValue(title)
+        if compact {
+            let title=(job.active ? "◉ " : "")+(warning ? "⚠︎ " : "")+MenuReading.title(p)
+            if button.image != nil {button.image=nil; button.imagePosition = .noImage}
+            if button.title != title {button.title=title}
+            lastGrid=nil
+            button.setAccessibilityValue(title)
+        } else {
+            let grid=MenuGrid(p,warning:warning,testing:job.active)
+            if grid != lastGrid {
+                button.title=""
+                button.imagePosition = .imageOnly
+                button.image=grid.image()
+                button.setAccessibilityValue(grid.summary)
+                lastGrid=grid
+            }
+        }
         button.setAccessibilityLabel(tr("脉温 · 展开或收起散热面板","HeatTrail · Toggle thermal panel"))
     }
+    private func setCompact(_ value:Bool) {
+        compact=value
+        if !testing {UserDefaults.standard.set(value,forKey:Self.modeKey)}
+        refreshButton()
+    }
+    @objc private func switchMode(_ sender:NSMenuItem){setCompact(sender.tag==1)}
+    @objc private func openPanelFromMenu(){showPanel()}
+    @objc private func quitFromMenu(){if !job.active {NSApp.terminate(nil)}}
+    private func contextMenu(_ button:NSStatusBarButton){
+        let menu=NSMenu()
+        menu.autoenablesItems=false
+        func add(_ title:String,_ action:Selector)->NSMenuItem{
+            let row=menu.addItem(withTitle:title,action:action,keyEquivalent:"")
+            row.target=self
+            return row
+        }
+        _=add(tr("打开脉温","Open HeatTrail"),#selector(openPanelFromMenu))
+        menu.addItem(.separator())
+        let full=add(tr("两行 · CPU、GPU、电池和内存","Two rows · CPU, GPU, battery and RAM"),#selector(switchMode(_:)))
+        let small=add(tr("精简 · 芯片最高温","Compact · Chip peak"),#selector(switchMode(_:)))
+        full.state=compact ? .off:.on
+        small.tag=1
+        small.state=compact ? .on:.off
+        menu.addItem(.separator())
+        add(tr("退出脉温","Quit HeatTrail"),#selector(quitFromMenu)).isEnabled = !job.active
+        menu.popUp(positioning:nil,at:NSPoint(x:0,y:button.bounds.maxY+3),in:button)
+    }
     @objc private func togglePanel(_ sender:Any?){
+        if let button=sender as? NSStatusBarButton, let event=NSApp.currentEvent,
+           event.type == .rightMouseUp || (event.type == .leftMouseUp && event.modifierFlags.contains(.control)) {
+            contextMenu(button)
+            return
+        }
         clicked+=1
         if isOpen {panel?.orderOut(nil)}
         else {showPanel()}
@@ -238,10 +349,23 @@ private final class ReadingsPanel:NSPanel {
             guard let button=item.button,let win=button.window,let first=monitor.sample?.point else {
                 finish(10,"未创建状态按钮或没有采样")
             }
+            @MainActor func readoutMatches(_ point:Point)->Bool {
+                guard !compact else {return button.image == nil && button.title.contains(MenuReading.title(point))}
+                let grid=MenuGrid(point,warning:point.heat>=2 || !monitor.fanWarnings.isEmpty,testing:job.active)
+                return lastGrid==grid && button.image?.isTemplate==true && button.image?.size.width==grid.width &&
+                    button.image?.size.height==20 && button.frame.width>=grid.width &&
+                    button.accessibilityValue() as? String == grid.summary
+            }
+            guard readoutMatches(first) else {finish(30,"双行菜单尺寸或读数不匹配")}
+            print("Menu grid",lastGrid?.summary ?? "",button.frame)
+            setCompact(true)
+            guard readoutMatches(first) else {finish(31,"精简模式不匹配")}
             print("title=\(button.title) sample=\(first.peak) bar=\(win.frame) visible=\(win.isVisible) item=\(item.isVisible) screen=\(win.screen != nil)")
             guard item.isVisible,button.isEnabled,button.frame.width>20,first.peak>0,
                   button.title.contains(MenuReading.title(first)) else {finish(11,"菜单温度不匹配")}
             guard button.toolTip == nil else {finish(28,"启动时菜单栏温度不应有悬停提示")}
+            setCompact(false)
+            guard readoutMatches(first) else {finish(32,"恢复双行失败")}
             let previous=NSWorkspace.shared.frontmostApplication
             let gpu=monitor.graphics.reading,cpu=monitor.processor.reading
             print("GPU before click",gpu.frequency,gpu.status,gpu.totalText)
@@ -259,14 +383,14 @@ private final class ReadingsPanel:NSPanel {
                         try? await Task.sleep(nanoseconds:200_000_000)
                         if !isOpen {break}
                         if let recent=monitor.sample?.point,recent.at>first.at,refreshes>=2,
-                           button.title.contains(MenuReading.title(recent)),
+                           readoutMatches(recent),
                            monitor.graphics.reading.observed>gpu.observed+3,
                            monitor.processor.reading.observed>cpu.observed+3 {break}
                     }
-                    print("refresh check visible=\(isOpen) key=\(p.isKeyWindow) active=\(NSApp.isActive) count=\(refreshes) title=\(button.title) expected=\(MenuReading.title(monitor.sample?.point)) age=\(monitor.sample?.point.at.timeIntervalSince(first.at) ?? -1) gpu=\(monitor.graphics.reading.observed)")
+                    print("refresh check visible=\(isOpen) key=\(p.isKeyWindow) active=\(NSApp.isActive) count=\(refreshes) readout=\(lastGrid?.summary ?? button.title) age=\(monitor.sample?.point.at.timeIntervalSince(first.at) ?? -1) gpu=\(monitor.graphics.reading.observed)")
                     guard isOpen,let next=monitor.sample?.point,next.at>first.at,refreshes>=2,
-                          button.title.contains(MenuReading.title(next)) else {finish(13,"展开时采样或标题未更新")}
-                    print("refreshed \(button.title) sample=\(next.peak) state=\(next.gpuState ?? -1)")
+                          readoutMatches(next) else {finish(13,"展开时采样或标题未更新")}
+                    print("refreshed \(lastGrid?.summary ?? button.title) sample=\(next.peak) state=\(next.gpuState ?? -1)")
                     guard let app=monitor.sample?.cpuLeader,next.cpu>=0,next.cpu<=100,
                           CPUScale.system.share(app.cpu) != nil else {finish(18,"应用或整机 CPU 未取得有效刷新")}
                     print("资源",CPUScale.system.cores,"核，整机 CPU",fmt(next.cpu,"%"),"首位单核",fmt(app.cpu,"%"),
@@ -331,7 +455,7 @@ private final class ReadingsPanel:NSPanel {
                 try? await Task.sleep(nanoseconds:200_000_000)
             }
             guard !isOpen,refreshes>count,item.isVisible,let point=monitor.sample?.point,
-                  button.title.contains(MenuReading.title(point)) else {finish(27,"收起后菜单温度未更新")}
+                  readoutMatches(point) else {finish(27,"收起后菜单温度未更新")}
             guard button.toolTip == nil else {finish(29,"刷新后菜单栏悬停提示被重新启用")}
             finish(0,"MENU OK · 无悬停提示、按钮开合、重开、确认窗口保护、模拟外部点击、Esc、切换应用、监听清理及收起后刷新")
         }

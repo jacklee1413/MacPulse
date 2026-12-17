@@ -18,3 +18,5 @@ powermetrics*
 /probe
 
 history.sqlite*
+ssd-shutdowns.json*
+.ssd.lock
