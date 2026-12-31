@@ -152,7 +152,7 @@ struct SSDHistory: Codable, Equatable {
     }
 }
 
-enum SSDFault: Error { case unavailable, lower, storage, damaged }
+enum SSDFault: Error,Codable { case unavailable, lower, storage, damaged }
 
 // Cumulative use is context, not a failure threshold. Only compare the same
 // drive, and never turn a saved reading into a current all-clear after a fault.
@@ -161,7 +161,7 @@ enum SSDReview: String {
     case newShutdown, incomplete, baseline, noSignal
 }
 
-struct SSDStatus {
+struct SSDStatus:Codable {
     var history: SSDHistory?
     var fault: SSDFault?
 
@@ -235,7 +235,10 @@ final class SSDMonitor: ObservableObject {
     init(folder: URL?) { store = folder.map(SSDStore.init) }
 
     // Called on the main thread by the existing timer. No separate background job.
+    var requestPoll:(()->Void)?
+    func display(_ value:SSDStatus,busy:Bool){status=value;reading=busy}
     func poll(force: Bool = false) {
+        if let requestPoll {requestPoll();return}
         guard let store else { return }
         if reading { pending = pending || force; return }
         let now = ProcessInfo.processInfo.systemUptime

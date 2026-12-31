@@ -14,7 +14,7 @@ struct Rankings: View {
             ForEach(top.rows.indices,id:\.self) { i in
                 let row=top.rows[i]
                 HStack {
-                    Text(ui(row.name)).lineLimit(1).truncationMode(.middle)
+                    Text(ui(processLabel(row.name))).lineLimit(1).truncationMode(.middle)
                     Spacer()
                     Text(fmt(row.cpu,"%")).frame(width:62,alignment:.trailing)
                     Text(CPUScale.system.shareText(row.cpu)).foregroundStyle(.teal)
@@ -111,6 +111,7 @@ struct HistoryPane: View {
     var body:some View {
         VStack(alignment:.leading,spacing:7) {
             HStack {
+                if monitor.expanding {ProgressView().controlSize(.small)}
                 Picker(tr("每分钟峰值","Minute peak"),selection:$cpuMode) {
                     Text(tr("温度","Temperature")).tag(false)
                     Text(tr("整机 CPU","Total CPU")).tag(true)

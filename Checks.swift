@@ -381,7 +381,7 @@ import AppKit
         print("双行温度、内存比例、缺测与旧记录、分区和综合峰值、拖选时间、应用对齐及断档清理通过。")
     }
 
-    static func logic() throws {
+    @MainActor static func logic() throws {
         try dashboardTests()
         try resourceTests()
         // macOS may spell TMPDIR via /var. SQLite's NOFOLLOW also rejects
@@ -395,6 +395,7 @@ import AppKit
         try Storage.create(folder)
         defer {try? FileManager.default.removeItem(at:folder)}
         try trailTests(folder)
+        try SamplingChecks.run(folder.appendingPathComponent("trace"))
         let m=Monitor(start:false,folder:folder)
         let base=Date()
         let initial=Point(data(),at:base)
@@ -444,6 +445,7 @@ import AppKit
         try cpuTests(folder)
         print("应用分组、持续提醒、休眠间隙、体感、记录重载、风扇缺失与停转、报告完整性测试通过。")
     }
+    static func argsForTrends()->Bool {CommandLine.arguments.contains("--preview-trends")}
     @MainActor static func preview(_ folder: URL, bundle: URL) throws {
         _=NSApplication.shared
         NSApp.setActivationPolicy(.prohibited)
@@ -454,7 +456,20 @@ import AppKit
         let english=CommandLine.arguments.contains("--preview-en")
         NSApp.appearance=NSAppearance(named:dark ? .darkAqua:.aqua)
         InterfaceLanguage.shared.select(english:english)
-        for i in 0..<1434 where !(210...500).contains(i) && !(990...1080).contains(i) {
+        // A synthetic multi-day fixture only for the explicit trend preview.
+        if argsForTrends() {
+            let start=Date(timeIntervalSince1970:floor(now.timeIntervalSince1970/60)*60-600)
+            for day in (0...13).reversed() where day != 8 {
+                for tick in 0..<(day==0 ? 120:181) {
+                    let at=start.addingTimeInterval(Double(tick*5-day*86400))
+                    var p=data(peak:day==0 ? (tick<60 ? 64:57):Double(51+day%4))
+                    p.cpu=12;p.gpu=32
+                    let elevated=tick/12<(day==0 ? 1:day*7%11)
+                    m.update(Sample(point:Point(p,at:at,pressure:elevated ? .warning:.normal),apps:[]))
+                }
+            }
+        }
+        for i in 0..<1434 where !argsForTrends() && !(210...500).contains(i) && !(990...1080).contains(i) {
             let x=Double(i)
             let rising=(700...805).contains(i) || (1290...1360).contains(i)
             let t=44+sin(x/55)*3+sin(x/16)*3+abs(sin(x/4))*4+(rising ? 18.0:0.0)
@@ -463,7 +478,7 @@ import AppKit
             let item=Item(id:rising ? "Video Export":"WindowServer",cpu:rising ? 128:17,mb:235,count:1)
             m.update(Sample(point:Point(p,at:now.addingTimeInterval(Double(i-1439)*60)),apps:[item]))
         }
-        for i in 0...60 {
+        for i in 0...60 where !argsForTrends() || i==60 {
             let x=Double(i)
             func pulse(_ t:Double,_ width:Double)->Double { exp(-pow((x-t)/width,2)) }
             let wave=15*pulse(10,2.2)+12*pulse(15,3.2)+26*pulse(33,4.6)+17*pulse(50,2.7)
@@ -494,7 +509,8 @@ import AppKit
                        Item(id:tr("示例浏览器","Demo Browser"),cpu:15.6,mb:1536,count:7),
                        Item(id:tr("视频播放器","Media Player"),cpu:spike ? 241.5:4.8,mb:640,count:2),
                        Item(id:tr("文本编辑","Text Editor"),cpu:1.2,mb:78,count:1)]
-            m.update(Sample(point:Point(d,at:now.addingTimeInterval(Double(5*(i-60))),pressure:.normal),apps:items))
+            let sampleTime=argsForTrends() ? Date(timeIntervalSince1970:floor(now.timeIntervalSince1970/60)*60):now.addingTimeInterval(Double(5*(i-60)))
+            m.update(Sample(point:Point(d,at:sampleTime,pressure:.normal),apps:items))
         }
         m.mark("底壳中上部 · 偏暖")
         let cpu=CPUClockData(seconds:2,activeMHz:2874,performanceMHz:2346,superMHz:3930,
@@ -507,14 +523,14 @@ import AppKit
         m.graphics.accept(ClockSample(demo),at:now.addingTimeInterval(-2))
         m.graphics.accept(ClockSample(GPUClockData(seconds:2,activeMHz:1015,limitedSeconds:0,primary:6)),at:now)
         if CommandLine.arguments.contains("--preview-empty") {
-            var stable = SSDHistory(SSDChecks.fixture(now.addingTimeInterval(-7200), 2, hours: 82, cycles: 35))
-            try stable.accept(SSDChecks.fixture(now, 2)) { _,_ in fatalError() }
+            var stable = SSDHistory(SSDChecks.fixture(now.addingTimeInterval(-7200), 11, hours: 19))
+            try stable.accept(SSDChecks.fixture(now, 11)) { _,_ in fatalError() }
             m.ssd.showFixture(stable)
         } else if missing {
-            m.ssd.showFixture(SSDHistory(SSDChecks.fixture(now, 2, hours: nil)))
+            m.ssd.showFixture(SSDHistory(SSDChecks.fixture(now, 11, hours: nil)))
         } else if dark {
-            var alert = SSDHistory(SSDChecks.fixture(now.addingTimeInterval(-7200), 2))
-            try alert.accept(SSDChecks.fixture(now, 2, errors: 1, warning: 4)) { _,_ in fatalError() }
+            var alert = SSDHistory(SSDChecks.fixture(now.addingTimeInterval(-7200), 11))
+            try alert.accept(SSDChecks.fixture(now, 11, errors: 1, warning: 4)) { _,_ in fatalError() }
             m.ssd.showFixture(alert)
         } else {
             m.ssd.showFixture(SSDChecks.demo(now))
@@ -540,6 +556,7 @@ import AppKit
         let bitmap=NSBitmapImageRep(data:img.tiffRepresentation!)!
         try bitmap.representation(using:.png,properties:[:])!.write(to:folder.appendingPathComponent("菜单栏.png"))
         for (pane,review) in Pane.allCases.map({($0,false)})+[(Pane.heat,true)] {
+            if argsForTrends() && pane != .trends {continue}
             let cursor=review ? ThermalWindow(values:m.last(300),combined:false).peak?.at:nil
             let content=Panel(monitor:m,job:job,pane:pane,focus:cursor,onClose:{})
             let host=NSHostingView(rootView:content.background(Color(nsColor:.windowBackgroundColor)).environment(\.colorScheme,dark ? .dark:.light))
@@ -600,12 +617,18 @@ import AppKit
     }
     @MainActor static func main() throws {
         let args=CommandLine.arguments
-        if args.count==1 {try logic();try SSDChecks.run();return}
+        if args.count==3 && args[1]=="--quit-fixture" {HealthChecks.quitFixture(args[2]);return}
+        if args.count==1 {try logic();try SSDChecks.run();try AlertChecks.run();try TrendChecks.run();try HealthChecks.run();return}
+        if args[1]=="--health-preview" && args.count==3 {try HealthChecks.preview(URL(fileURLWithPath:args[2]));return}
+        if args[1]=="--alert-preview" && args.count==3 {
+            try AlertChecks.preview(URL(fileURLWithPath:args[2]))
+            return
+        }
         if args[1]=="--ssd-live" {try SSDChecks.live();return}
         if args[1]=="--replay-clock" && args.count==3 {
             try replay(URL(fileURLWithPath:args[2]));return
         }
-        if ["--preview", "--preview-one-duct", "--preview-gestures","--preview-en", "--preview-empty", "--preview-dark", "--preview-missing"].contains(args[1]) && args.count==4 {
+        if ["--preview-trends","--preview", "--preview-one-duct", "--preview-gestures","--preview-en", "--preview-empty", "--preview-dark", "--preview-missing"].contains(args[1]) && args.count==4 {
             try preview(URL(fileURLWithPath:args[2]),bundle:URL(fileURLWithPath:args[3]));return
         }
         if (args[1]=="--check-stop" || args[1]=="--gpu-stop") && args.count==4 {

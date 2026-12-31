@@ -38,7 +38,7 @@ private let interfaceLabels:[String:String] = [
     "供电未知":"Power unknown", "电池供电":"On battery", "接电 · 充电中":"Charging", "已接电":"Plugged in",
     "未见":"None", "未知状态":"Unknown", "采样中":"Sampling", "空闲":"Idle", "有降频":"Throttled", "有触发":"Detected",
     "性能核":"Performance", "超级核":"Super",
-    "温度":"Heat", "系统":"System", "转速":"Fan", "体感":"Note", "内存":"Memory",
+    "温度":"Heat", "系统":"System", "转速":"Fan", "体感":"Note","卡顿":"Slowdown","调整复查":"Check change", "内存":"Memory",
     "GPU 热降频":"GPU throttle", "CPU 限频信号":"CPU limit",
     "键盘区":"Keyboard", "底壳中上部":"Underside", "掌托":"Palm rest",
     "不明显":"Neutral", "偏暖":"Warm", "有点烫":"Hot", "烫得不适":"Too hot",
@@ -75,7 +75,40 @@ func displayDuration(_ seconds:Double,_ upper:Double?=nil,detail:Bool=false) -> 
         .replacingOccurrences(of:"秒",with:"s").replacingOccurrences(of:"，",with:", ")
 }
 
-func eventText(_ kind:String,_ raw:String) -> String {
+// Decode only complete, printable UTF-8 sequences rendered as BSD vis meta
+// bytes. Keep incomplete sequences, ordinary ASCII and original event files intact.
+func processLabel(_ value:String)->String {
+    guard value.contains("M-") else {return value}
+    let bytes=Array(value.utf8)
+    func meta(_ i:Int)->UInt8? {
+        guard i+2<bytes.count,bytes[i]==77 else {return nil}
+        let ch=bytes[i+2]
+        if bytes[i+1]==45 && (32...126).contains(ch) {return ch | 128}
+        if bytes[i+1]==94 && (64...95).contains(ch) {return (ch-64) | 128}
+        return nil
+    }
+    var i=0,result=[UInt8]()
+    result.reserveCapacity(bytes.count)
+    while i<bytes.count {
+        if let first=meta(i),(194...244).contains(first) {
+            let length=first<224 ? 2:(first<240 ? 3:4)
+            var run=[first]
+            for k in 1..<length {
+                guard let next=meta(i+3*k),(128...191).contains(next) else {break}
+                run.append(next)
+            }
+            if run.count==length,let decoded=String(bytes:run,encoding:.utf8),
+               decoded.unicodeScalars.allSatisfy({ !CharacterSet.controlCharacters.contains($0) }) {
+                result+=run;i+=length*3;continue
+            }
+        }
+        result.append(bytes[i]);i+=1
+    }
+    return String(decoding:result,as:UTF8.self)
+}
+
+func eventText(_ kind:String,_ source:String) -> String {
+    let raw=(kind=="CPU" || kind=="内存") ? processLabel(source):source
     guard InterfaceLanguage.shared.english else {return raw}
     switch kind {
     case "温度":return raw.replacingOccurrences(of:"本段最高 ",with:"Peak ")

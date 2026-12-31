@@ -114,6 +114,18 @@ static int prepareClock(void){
     if(!group||!subscribe||!sample||!delta||!name||!unit||!label||!count||!timeIn)return 4;
     CFMutableDictionaryRef req=group(CFSTR("GPU Stats"),NULL,0,0,0);
     if(!req)return 5;
+    // Keep only channels consumed below, never the whole registry for each tick.
+    NSMutableArray *wanted=[NSMutableArray array];
+    for(NSDictionary *entry in ((__bridge NSDictionary *)req)[@"IOReportChannels"]){
+        NSString *key=(__bridge NSString *)name((__bridge CFDictionaryRef)entry);
+        if([key isEqual:@"GPUPH"] || [key isEqual:@"GPU_CLTM"])[wanted addObject:entry];
+    }
+    if(wanted.count){
+        NSMutableDictionary *selected=[(__bridge NSDictionary *)req mutableCopy];
+        selected[@"IOReportChannels"]=wanted;
+        CFRelease(req);
+        req=(__bridge_retained CFMutableDictionaryRef)selected;
+    }
     sub=subscribe(NULL,req,&list,0,NULL);CFRelease(req);
     if(!sub||!list)return 6;
     return 0;

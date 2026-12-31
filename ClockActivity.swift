@@ -53,7 +53,7 @@ struct ClockLimit:Codable,Identifiable {
     var duration:String {limitText(seconds,upperSeconds)}
 }
 
-struct ClockActivity {
+struct ClockActivity:Codable {
     private(set) var at:Date?
     private(set) var interval=0.0
     private(set) var mhz:Double?
@@ -138,6 +138,10 @@ final class ClockTracker: ObservableObject {
         self.chip=chip
         queue=DispatchQueue(label:"org.macpulse.monitor."+chip.rawValue,qos:.utility)
     }
+    // Counters accumulate between reads. Keep the interval within the valid
+    // six-second counter window, returning to 2 s while the panel is visible.
+    var detailVisible=false
+    private var nextDue:TimeInterval=0
     func start(previous:ClockLimit?){
         reading=ClockActivity(recent:previous)
         restart()
@@ -153,7 +157,14 @@ final class ClockTracker: ObservableObject {
         reading.resetInterval()
         queue.async { [chip] in chip.reset() }
         tick()
-        let t=Timer(timeInterval:2,repeats:true){ [weak self] _ in self?.tick() }
+        nextDue=ProcessInfo.processInfo.systemUptime+3.6
+        let t=Timer(timeInterval:2,repeats:true){ [weak self] _ in
+            guard let self else{return}
+            let now=ProcessInfo.processInfo.systemUptime
+            if self.detailVisible || self.reading.detected || now>=self.nextDue {
+                self.tick();self.nextDue=now+3.6
+            }
+        }
         t.tolerance=0.08
         timer=t
         RunLoop.main.add(t,forMode:.common)
@@ -173,6 +184,7 @@ final class ClockTracker: ObservableObject {
             }
         }
     }
+    func display(_ value:ClockActivity){reading=value}
     func accept(_ sample:ClockSample,at time:Date){
         let wasActive=reading.detected
         var next=reading

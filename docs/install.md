@@ -1,24 +1,24 @@
-# Install HeatTrail 2.8.0
+# Install HeatTrail 3.0.10
 
-[Home](../README.md) · [简体中文](install.zh-CN.md) · [Download 30s walkthrough (MP4)](https://github.com/jacklee1413/MacPulse/releases/download/v2.8.0/HeatTrail-2.8.0-install-en.mp4) · [GitHub Release](https://github.com/jacklee1413/MacPulse/releases/tag/v2.8.0)
+[Home](../README.md) · [简体中文](install.zh-CN.md) · [GitHub Release](https://github.com/jacklee1413/MacPulse/releases/tag/v3.0.10)
 
 **Apple silicon · macOS 14+ · Not notarized by Apple.** Ad hoc signed. macOS may block first launch. Verify the source before opening.
 
 Check the chip and macOS version in Apple menu → About This Mac. Intel Macs are unsupported. Hardware readings have been checked on one M5 Pro MacBook Pro.
 
-<a href="https://github.com/jacklee1413/MacPulse/releases/download/v2.8.0/HeatTrail-2.8.0-arm64.zip"><img src="../assets/install/download-en.png" width="326" alt="Install HeatTrail 2.8.0 · ZIP"></a>
+[**Download HeatTrail 3.0.10 · Apple silicon ZIP**](https://github.com/jacklee1413/MacPulse/releases/download/v3.0.10/HeatTrail-3.0.10-arm64.zip)
 
-The illustrations use sample readings. Menu labels and security messages vary by macOS version.
+The illustrations show an earlier release with sample readings. Choose the 3.0.10 ZIP linked above. Menu labels and security messages vary by macOS version.
 
 ## 1. Download the app ZIP
 
-Use the download button on the project page or choose HeatTrail-2.8.0-arm64.zip under Assets. Check the repository name jacklee1413/MacPulse. The separate Source code archives require a compiler.
+Use the download button on the project page or choose HeatTrail-3.0.10-arm64.zip under Assets. Check the repository name jacklee1413/MacPulse. The separate Source code archives require a compiler.
 
 ![Download the app ZIP](../assets/install/en-1.png)
 
-Optional verification · [SHA256SUMS.txt](https://github.com/jacklee1413/MacPulse/releases/download/v2.8.0/SHA256SUMS.txt) · ZIP SHA-256
+Optional verification · [SHA256SUMS.txt](https://github.com/jacklee1413/MacPulse/releases/download/v3.0.10/SHA256SUMS.txt) · ZIP SHA-256
 
-`8a5162ab956f34133bb0824da899beb745418251bfaf50cecc70941ef0caa574`
+`ee700585da71de8508b75f8de58f02488f71166c516ad2474a48b1e66b1483e8`
 
 A matching hash checks file integrity. It cannot prove who built the app.
 
@@ -50,7 +50,7 @@ Apple Support · [Safely open apps on your Mac](https://support.apple.com/en-us/
 
 ## 6. Click the temperatures in the menu bar
 
-Wait for the first reading at the top of the screen. Click it to open the panel. Click outside or press Esc to close it. Use the language switch at the bottom. A dash means a reading is unavailable. No load test is needed for daily monitoring.
+Wait for the first reading at the top of the screen. Click it to open the panel. Click outside or press Esc to close it. Open Details for the language switch at the bottom. A dash means a reading is unavailable. No load test is needed for daily monitoring.
 
 ![Click the temperatures in the menu bar](../assets/install/en-6.png)
 

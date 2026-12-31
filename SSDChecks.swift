@@ -4,17 +4,17 @@ import zlib
 
 enum SSDChecks {
     static func fixture(_ date: Date, _ count: UInt64, drive: String = "A",
-                        boot: Date? = nil, system: String = "test", hours: UInt64? = 84,
-                        cycles: UInt64 = 38, errors: UInt64 = 0, warning: UInt32 = 0) -> SSDReading {
+                        boot: Date? = nil, system: String = "test", hours: UInt64? = 21,
+                        cycles: UInt64 = 163, errors: UInt64 = 0, warning: UInt32 = 0) -> SSDReading {
         SSDReading(at: date, drive: drive, count: count, powerCycles: cycles,
                    mediaErrors: errors, powerOnHours: hours, warning: warning, boot: boot, system: system)
     }
 
     static func demo(_ date: Date) -> SSDHistory {
         let boot = date.addingTimeInterval(-80)
-        var history = SSDHistory(fixture(date.addingTimeInterval(-6000), 1, hours: 83, cycles: 37))
-        try! history.accept(fixture(date.addingTimeInterval(-125), 1, cycles: 37)) { _,_ in fatalError() }
-        try! history.accept(fixture(date, 2, boot: boot)) { _,_ in SSDClues(restart: boot) }
+        var history = SSDHistory(fixture(date.addingTimeInterval(-6000), 11, hours: 20, cycles: 162))
+        try! history.accept(fixture(date.addingTimeInterval(-125), 11, cycles: 162)) { _,_ in fatalError() }
+        try! history.accept(fixture(date, 12, boot: boot)) { _,_ in SSDClues(restart: boot) }
         return history
     }
 
@@ -120,10 +120,10 @@ enum SSDChecks {
         let upgraded = sample(fixture(t(20), 11))
         precondition(upgraded.history?.baseline == old.baseline && upgraded.history?.changes == old.changes)
         precondition(upgraded.history?.comparison.at == t(20) && upgraded.review == .newShutdown)
-        let next = sample(fixture(t(30), 11, hours: 85, cycles: 39))
-        precondition(next.history?.comparison.powerOnHours == 84 && next.history?.latest.powerOnHours == 85)
+        let next = sample(fixture(t(30), 11, hours: 22, cycles: 164))
+        precondition(next.history?.comparison.powerOnHours == 21 && next.history?.latest.powerOnHours == 22)
         precondition(next.history?.changes == old.changes)
-        for lower in [fixture(t(31), 11, hours: 84, cycles: 39), fixture(t(31), 11, hours: 85, cycles: 38)] {
+        for lower in [fixture(t(31), 11, hours: 21, cycles: 164), fixture(t(31), 11, hours: 22, cycles: 163)] {
             let rejected = sample(lower)
             precondition(rejected.fault == .lower && rejected.history == next.history && rejected.review == .unavailable)
         }

@@ -2,17 +2,19 @@
 
 **English** · [简体中文](README.zh-CN.md) · [Build on your Mac](#start) · [SSD checks](#ssd) · [Field notes](docs/field-notes.md) · [MIT](LICENSE)
 
-<a href="https://github.com/jacklee1413/MacPulse/releases/download/v2.8.0/HeatTrail-2.8.0-arm64.zip"><img src="assets/install/download-en.png" width="326" alt="Download HeatTrail 2.8.0 · ZIP"></a>
+[**Download HeatTrail 3.0.10 · Apple silicon ZIP**](https://github.com/jacklee1413/MacPulse/releases/download/v3.0.10/HeatTrail-3.0.10-arm64.zip)
 
 **Apple silicon · macOS 14+ · Not notarized by Apple.** Ad hoc signed. macOS may block first launch. Verify the source before opening.
 
-[**Illustrated guide**](docs/install.md) · [Download 30s walkthrough](https://github.com/jacklee1413/MacPulse/releases/download/v2.8.0/HeatTrail-2.8.0-install-en.mp4) · [Checksums](https://github.com/jacklee1413/MacPulse/releases/download/v2.8.0/SHA256SUMS.txt) · [Release](https://github.com/jacklee1413/MacPulse/releases/tag/v2.8.0)
+[**Illustrated guide**](docs/install.md) · [Checksums](https://github.com/jacklee1413/MacPulse/releases/download/v3.0.10/SHA256SUMS.txt) · [Release](https://github.com/jacklee1413/MacPulse/releases/tag/v3.0.10)
 
-[![HeatTrail 2.8.0 with simulated data. A temperature peak shows which app was busiest. The SSD panel shows one new unsafe shutdown.](assets/hero-en.png)](assets/hero-en.png)
+**New in 3.0.10** · Click the menu bar readings to check heat, memory pressure, battery, power and SSD status. Open Details for trends or use Optimize to compare readings one or five minutes after a change. The example below uses simulated data.
+
+<img src="assets/dashboard-310-en.png" width="478" alt="HeatTrail 3.0.10 dashboard and temperature history">
 
 HeatTrail is a free, open-source temperature, fan speed and throttling monitor for the menu bar on Apple silicon Macs. When the fans go quiet, you can still look up the temperature spike, the apps using CPU and the fan speeds at the time. Watch CPU and GPU clocks, check for throttling signals and track changes on your internal SSD. All records stay on your Mac.
 
-**2.8.0 · Build 13 · Pre-release** · macOS 14+ · English and Simplified Chinese · Hardware readings checked on one M5 Pro MacBook Pro.
+**3.0.10 · Build 27 · Pre-release** · macOS 14+ · English and Simplified Chinese · Hardware readings checked on one M5 Pro MacBook Pro.
 
 ## Which app was busiest when the Mac got hot?
 
@@ -78,14 +80,14 @@ open "dist/脉温.app"
 
 [![Two-row menu with simulated average CPU, GPU and battery temperatures and RAM usage](assets/menu-en.png)](assets/menu-en.png)
 
-The two rows show CPU and GPU temperature averages on the left, battery temperature and RAM usage on the right. The battery icon shows charge. **Right-click or Control-click** for **Compact · Chip peak**. Click to open the panel. Click outside or press Esc to hide it while monitoring continues. Reopen **脉温** if the menu bar is crowded. Switch languages with **中文** or **EN** in the footer.
+The two rows show CPU and GPU temperature averages on the left, battery temperature and RAM usage on the right. The battery icon shows charge. **Right-click or Control-click** for **Compact · Chip peak**. Click to open the panel. Click outside or press Esc to hide it while monitoring continues. Reopen **脉温** if the menu bar is crowded. Open **Details** and switch languages with **中文** or **EN** in the footer.
 
 <details>
 <summary>Build errors, login launch and local data</summary>
 
 - The script builds in a temporary directory and verifies the local ad hoc signature. If you see `dist already exists`, move the existing `dist` folder aside before rebuilding. For `No usable SDK`, check your command line tools and SDK. [Build notes](CONTRIBUTING.md#build-notes--构建说明).
 - For optional launch at login, move **脉温.app** to Applications first and enable **At login**. This starts daily monitoring only.
-- History, events and reports live in `~/Library/Application Support/org.macpulse.monitor/`. Minute history (`history.sqlite`) and the last 240 events (`events.json`) can include app display names and usage. Neither stores full process paths or command lines. The SSD file (`ssd-shutdowns.json`) contains a drive fingerprint, counters, timestamps, system build and event clues. Keep these files private. No cloud account, AI subscription or administrator daemon is required.
+- History, events and reports live in `~/Library/Application Support/org.macpulse.monitor/`. Minute history (`history.sqlite`) and the last 240 events (`events.json`) can include app display names and usage. Neither stores full process paths or command lines. The SSD file (`ssd-shutdowns.json`) contains a drive fingerprint, counters, timestamps, system build and event clues. With trend recording enabled, `trend-days-v1.json` holds up to 14 days of local summaries. Keep these files private. No cloud account, AI subscription or administrator daemon is required.
 
 </details>
 

@@ -51,10 +51,13 @@ struct TrailMoment: Codable {
 struct TrailMinute: Codable, Identifiable {
     let id: Int
     var heat, load: TrailMoment?
+    var gpuPeak:Double?
+    var hasGap:Bool?
     static func key(_ date:Date) -> Int { Int(floor(date.timeIntervalSince1970 / 60)) }
     func moment(_ cpuMode: Bool) -> TrailMoment? { cpuMode ? load : heat }
     mutating func include(_ sample:Sample) {
         let m=TrailMoment(sample)
+        if (0...100).contains(m.gpu),m.gpu >= (gpuPeak ?? -1) {gpuPeak=m.gpu}
         if let t=m.value(cpuMode:false), t >= (heat?.temperature ?? -1) { heat=m }
         if let c=m.value(cpuMode:true), c >= (load?.cpu ?? -1) { load=m }
     }
@@ -66,22 +69,44 @@ struct TrailMinute: Codable, Identifiable {
 
 struct DayTrail {
     static let capacity=24*60
+    static let hotCount=120
+    private var previous:Date?
     private(set) var minutes=[TrailMinute]()
     init(_ minutes:[TrailMinute]=[]) { self.minutes=minutes }
+    mutating func refreshTail(_ tail:[TrailMinute]){
+        guard let first=tail.first,let last=tail.last else{return}
+        minutes.removeAll{$0.id>=first.id || $0.id<=last.id-Self.capacity}
+        minutes.append(contentsOf:tail)
+    }
+    mutating func trimCache(){
+        if minutes.count>Self.hotCount { minutes=Array(minutes.suffix(Self.hotCount)) }
+    }
+    mutating func mergeOlder(_ loaded:DayTrail){
+        guard let first=minutes.first,let end else {self=loaded;return}
+        minutes=loaded.minutes.filter{$0.id<first.id && $0.id>end-Self.capacity}+minutes
+    }
     var end:Int? { minutes.last?.id }
     var start:Int? { end.map { $0 - Self.capacity + 1 } }
 
     // Return the closed minute for batched persistence. Never invent missing samples.
     mutating func record(_ sample:Sample) -> TrailMinute? {
         let key=TrailMinute.key(sample.point.at)
+        let gap=previous.map{sample.point.at.timeIntervalSince($0)}
+        let broken=gap.map{$0<0 || $0>12} ?? false
+        previous=sample.point.at
         if key == end {
+            if broken || gap==nil {minutes[minutes.count-1].hasGap=true}
             minutes[minutes.count-1].include(sample)
             return nil
         }
         let closed=minutes.last
         if let end, key<end { minutes.removeAll { $0.id > key } }
         while let first=minutes.first, first.id <= key-Self.capacity { minutes.removeFirst() }
-        if end != key { minutes.append(TrailMinute(id:key)) }
+        if end != key {
+            var m=TrailMinute(id:key)
+            if broken {m.hasGap=true}
+            minutes.append(m)
+        }
         minutes[minutes.count-1].include(sample)
         return closed
     }
@@ -92,7 +117,7 @@ struct DayTrail {
         }
     }
     func maximum(_ cpuMode:Bool) -> TrailMinute? {
-        minutes.filter { $0.moment(cpuMode) != nil }.max {
+        minutes.lazy.filter { $0.moment(cpuMode) != nil }.max {
             ($0.moment(cpuMode)?.value(cpuMode:cpuMode) ?? -1) <
             ($1.moment(cpuMode)?.value(cpuMode:cpuMode) ?? -1)
         }
@@ -113,6 +138,7 @@ final class TrailStore {
         let url=folder.appendingPathComponent("history.sqlite")
         guard sqlite3_open_v2(url.path,&db,SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE | SQLITE_OPEN_NOFOLLOW,nil)==SQLITE_OK else {throw Failure.database}
         sqlite3_busy_timeout(db,1000)
+        try run("PRAGMA cache_size = -384")
         try run("CREATE TABLE IF NOT EXISTS minutes (stamp INTEGER PRIMARY KEY, data BLOB NOT NULL)")
     }
     deinit { sqlite3_close(db) }
@@ -124,11 +150,12 @@ final class TrailStore {
         guard sqlite3_prepare_v2(db,sql,-1,&stmt,nil)==SQLITE_OK,let stmt else {throw Failure.database}
         return stmt
     }
-    func load(now:Date) throws -> DayTrail {
+    func load(now:Date,limit:Int=DayTrail.capacity) throws -> DayTrail {
         let end=TrailMinute.key(now)
-        let stmt=try statement("SELECT stamp,data FROM minutes WHERE stamp > \(end-DayTrail.capacity) AND stamp <= \(end) ORDER BY stamp")
+        let stmt=try statement("SELECT stamp,data FROM minutes WHERE stamp > \(end-DayTrail.capacity) AND stamp <= \(end) ORDER BY stamp DESC LIMIT \(limit)")
         defer {sqlite3_finalize(stmt)}
         var result=[TrailMinute]()
+        result.reserveCapacity(limit)
         let decoder=JSONDecoder()
         while true {
             let status=sqlite3_step(stmt)
@@ -145,7 +172,7 @@ final class TrailStore {
             }
             result.append(row)
         }
-        return DayTrail(result)
+        return DayTrail(result.reversed())
     }
     func save(_ minute:TrailMinute, through end:Int) throws {
         try run("BEGIN IMMEDIATE")

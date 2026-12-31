@@ -113,13 +113,17 @@ struct LoginControl: View {
 }
 
 // A real NSStatusBarButton owns the click target, independently of SwiftUI view updates.
-private final class ReadingsPanel:NSPanel {
+final class ReadingsPanel:NSPanel {
+    var didHide:(()->Void)?
+    var anchorFrame:NSRect?
     weak var statusButton:NSStatusBarButton?
+    private(set) var hiddenAt:TimeInterval?
     private(set) var outsideClicks:Any?
     override var canBecomeKey:Bool {true}
     override func cancelOperation(_ sender:Any?){orderOut(nil)}
 
     func watchOutsideClicks(){
+        hiddenAt=nil
         guard outsideClicks == nil else {return}
         // Global mouse events go to other apps. In-app menus and popovers stay interactive.
         outsideClicks=NSEvent.addGlobalMonitorForEvents(matching:[.leftMouseDown,.rightMouseDown,.otherMouseDown]) {
@@ -130,6 +134,7 @@ private final class ReadingsPanel:NSPanel {
     func dismissFromOutside(at point:NSPoint?){
         guard isVisible,attachedSheet == nil,NSApp.modalWindow == nil else {return}
         // The status button toggles on mouse-up. Hiding on mouse-down would reopen it.
+        if let point,anchorFrame?.contains(point)==true {return}
         if let point,let button=statusButton,let bar=button.window,
            bar.convertToScreen(button.convert(button.bounds,to:nil)).contains(point) {return}
         orderOut(nil)
@@ -139,14 +144,98 @@ private final class ReadingsPanel:NSPanel {
             outsideClicks=nil
             NSEvent.removeMonitor(token)
         }
+        hiddenAt=ProcessInfo.processInfo.systemUptime
         super.orderOut(sender)
+        didHide?()
     }
 }
 
 @MainActor final class MenuController:NSObject,NSApplicationDelegate {
     private let testing=CommandLine.arguments.contains("--verify-menu")
-    private lazy var monitor=Monitor(folder:testing ? nil:Storage.base)
-    private lazy var job=Inspection()
+    private let measuring=CommandLine.arguments.contains("--measure-local")
+    private lazy var root=measuring ? FileManager.default.temporaryDirectory.appendingPathComponent("HeatTrailProbe-"+UUID().uuidString):Storage.base
+    private lazy var monitor=Monitor(folder:testing ? nil:root)
+    private lazy var job=Inspection(root:root)
+    private var viewer:PanelHost?
+    private var externalTest=false
+    private var inspecting:Bool {externalTest || job.active}
+    private var battery=BatteryHealth.unknown
+    private var readAfter=Date.distantPast
+    private var readingBattery=false
+    private var detailed=false
+    private var performance=false
+    private var quick:QuickView? {panel?.contentView as? QuickView}
+    private func checkBattery(){
+        guard !testing,!readingBattery,Date()>=readAfter else{return}
+        readingBattery=true
+        DispatchQueue.global(qos:.utility).async { [weak self] in
+            let value=BatteryHealth.read()
+            DispatchQueue.main.async { [weak self] in
+                guard let self else{return}
+                self.readingBattery=false
+                self.readAfter=Date().addingTimeInterval(value == .unknown ? 900:3600)
+                if !self.measuring && value == .service && self.battery != .service {AlertCenter.shared.serviceBattery()}
+                self.battery=value;self.refreshButton()
+            }
+        }
+    }
+    // On-device regression run, isolated storage, no focus or user input.
+    private func measureDashboard(){
+        for sec in [6,8,10,22,34,40,60,80,100,106,120,123,145,152,180] {
+            DispatchQueue.main.asyncAfter(deadline:.now()+Double(sec)){[weak self] in
+                guard let self else{return}
+                if [6,40,120].contains(sec) {
+                    let quick=self.createPanel()
+                    self.panel=quick
+                    if let q=quick.contentView as? QuickView {q.onDetails?(false)}
+                }
+                if sec==8,let v=self.panel?.contentView as? Dashboard,
+                   let b=v.bitmapImageRepForCachingDisplay(in:v.bounds) {v.cacheDisplay(in:v.bounds,to:b)}
+                if sec==145,let v=self.panel?.contentView as? Dashboard {v.graph.select(v.graph.bounds.maxX-6)}
+                if [34,106,152].contains(sec){self.panel?.orderOut(nil)}
+                print("DASH",sec,self.isOpen,self.panel?.contentView is Dashboard,self.refreshes,self.monitor.history.count,self.monitor.dashboardVisible)
+                fflush(stdout)
+                if sec==180 {NSApp.terminate(nil)}
+            }
+        }
+    }
+    private func measure(){
+        let confirm=CommandLine.arguments.contains("--probe-details")
+        let steps=confirm ? [5,10,15,19,24,30,32,36,41,44,50,55,60,65,70,74,79,82,90,100,110,120,130,140,148,154,160]:[5,10,15,19,24,30,35,40,45]
+        for second in steps {
+            DispatchQueue.main.asyncAfter(deadline:.now()+Double(second)){[weak self] in
+                guard let self else{return}
+                if second==19 {
+                    self.panel=self.createPanel()
+                    if let q=self.quick,let rep=q.bitmapImageRepForCachingDisplay(in:q.bounds){
+                        q.cacheDisplay(in:q.bounds,to:rep)
+                    }
+                }
+                if second==30 {self.panel?.contentView=nil;self.panel=nil}
+                if confirm {
+                    if [32,65,148].contains(second){_ = self.openViewer(second != 32,probe:true)}
+                    if second==70 {self.viewer?.send(command:"probeBase")}
+                    if second==74 {self.viewer?.send(command:"probeStart")}
+                    if [41,79,154].contains(second) {self.viewer?.send(command:"hide")}
+                    let c=self.monitor.comparison
+                    print("STAGE",second,"viewer",self.viewer != nil,"baseline",c.before != nil,"after",c.after != nil,"interrupted",c.interrupted)
+                }
+                var info=task_vm_info_data_t()
+                let count=MemoryLayout<task_vm_info_data_t>.stride/MemoryLayout<integer_t>.stride
+                var n=mach_msg_type_number_t(count)
+                let result=withUnsafeMutablePointer(to:&info){ptr in
+                    ptr.withMemoryRebound(to:integer_t.self,capacity:count) {
+                        task_info(mach_task_self_,task_flavor_t(TASK_VM_INFO),$0,&n)
+                    }
+                }
+                if result==KERN_SUCCESS {
+                    print("MEASURE",second,info.resident_size,info.phys_footprint,self.refreshes,self.battery != .unknown,self.quick != nil)
+                    fflush(stdout)
+                }
+                if second==steps.last {NSApp.terminate(nil)}
+            }
+        }
+    }
     private var item:NSStatusItem!
     private var panel:ReadingsPanel?
     private var subscriptions=Set<AnyCancellable>()
@@ -184,6 +273,14 @@ private final class ReadingsPanel:NSPanel {
         }
         item.isVisible=true
         refreshButton()
+        if !testing && !measuring {
+            monitor.inspectionActive={ [weak self] in self?.inspecting ?? false }
+            monitor.onTrend={ delta in AlertCenter.shared.warmer(delta) }
+            monitor.onReading={ point,fan,notices in
+                AlertCenter.shared.sample(point,fans:fan,notices:notices)
+            }
+            monitor.ssd.$status.sink { status in AlertCenter.shared.disk(status) }.store(in:&subscriptions)
+        }
         monitor.$sample.receive(on:RunLoop.main).sink { [weak self] value in
             guard let self else {return}
             if value != nil {self.refreshes+=1}
@@ -194,12 +291,19 @@ private final class ReadingsPanel:NSPanel {
         }.store(in:&subscriptions)
         job.$active.receive(on:RunLoop.main).sink { [weak self] _ in self?.refreshButton() }.store(in:&subscriptions)
         let t=Timer(timeInterval:5,repeats:true){ [weak self] _ in
-            Task { @MainActor in self?.refreshButton() }
+            Task { @MainActor in
+                self?.refreshButton()
+                self?.releaseHiddenPanel()
+            }
         }
         freshness=t
         RunLoop.main.add(t,forMode:.common)
         NSWorkspace.shared.notificationCenter.addObserver(self,selector:#selector(woke),
             name:NSWorkspace.didWakeNotification,object:nil)
+        if measuring {
+            if args.contains("--probe-dashboard"){measureDashboard()}else{measure()}
+            return
+        }
         if testing {verifyInteraction();return}
         if !loginLaunch && !args.contains("--background") {
             DispatchQueue.main.async { [weak self] in self?.showPanel() }
@@ -212,18 +316,34 @@ private final class ReadingsPanel:NSPanel {
         monitor.ssd.poll(force:true)
         monitor.tick()
     }
+    // Discard only hidden SwiftUI controls. Sampling and alert state live outside the panel.
+    private func releaseHiddenPanel(){
+        guard !testing,!job.active,let p=panel,!p.isVisible,p.attachedSheet==nil,
+              let at=p.hiddenAt,ProcessInfo.processInfo.systemUptime-at>=15 else {return}
+        monitor.graphics.detailVisible=false;monitor.processor.detailVisible=false
+        monitor.shrinkDay()
+        p.contentView=nil
+        panel=nil
+    }
     private func refreshButton(){
         guard let button=item?.button else {return}
         let p=monitor.sample?.point
-        let warning=(p?.heat ?? 0)>=2 || !monitor.fanWarnings.isEmpty
+        checkBattery()
+        if isOpen || measuring {
+            quick?.render(battery)
+            (panel?.contentView as? Dashboard)?.updateIfChanged()
+        }
+        let fresh=p?.fresh(at:Date())
+        let liveWarning=fresh.map{$0.heat>=2 || $0.pressure == .critical || !monitor.fanWarnings.isEmpty} ?? false
+        let warning=battery == .service || liveWarning
         if compact {
-            let title=(job.active ? "◉ " : "")+(warning ? "⚠︎ " : "")+MenuReading.title(p)
+            let title=(inspecting ? "◉ " : "")+(warning ? "⚠︎ " : "")+MenuReading.title(p)
             if button.image != nil {button.image=nil; button.imagePosition = .noImage}
             if button.title != title {button.title=title}
             lastGrid=nil
             button.setAccessibilityValue(title)
         } else {
-            let grid=MenuGrid(p,warning:warning,testing:job.active)
+            let grid=MenuGrid(p,warning:warning,testing:inspecting)
             if grid != lastGrid {
                 button.title=""
                 button.imagePosition = .imageOnly
@@ -241,7 +361,7 @@ private final class ReadingsPanel:NSPanel {
     }
     @objc private func switchMode(_ sender:NSMenuItem){setCompact(sender.tag==1)}
     @objc private func openPanelFromMenu(){showPanel()}
-    @objc private func quitFromMenu(){if !job.active {NSApp.terminate(nil)}}
+    @objc private func quitFromMenu(){if !inspecting {NSApp.terminate(nil)}}
     private func contextMenu(_ button:NSStatusBarButton){
         let menu=NSMenu()
         menu.autoenablesItems=false
@@ -258,16 +378,18 @@ private final class ReadingsPanel:NSPanel {
         small.tag=1
         small.state=compact ? .on:.off
         menu.addItem(.separator())
-        add(tr("退出脉温","Quit HeatTrail"),#selector(quitFromMenu)).isEnabled = !job.active
+        add(tr("退出脉温","Quit HeatTrail"),#selector(quitFromMenu)).isEnabled = !inspecting
         menu.popUp(positioning:nil,at:NSPoint(x:0,y:button.bounds.maxY+3),in:button)
     }
     @objc private func togglePanel(_ sender:Any?){
+        guard !measuring else{return}
         if let button=sender as? NSStatusBarButton, let event=NSApp.currentEvent,
            event.type == .rightMouseUp || (event.type == .leftMouseUp && event.modifierFlags.contains(.control)) {
             contextMenu(button)
             return
         }
         clicked+=1
+        if let viewer,viewer.visible {viewer.send(command:"hide");return}
         if isOpen {panel?.orderOut(nil)}
         else {showPanel()}
     }
@@ -284,7 +406,16 @@ private final class ReadingsPanel:NSPanel {
         p.hasShadow=true
         p.hidesOnDeactivate=false
         p.collectionBehavior=[.moveToActiveSpace,.fullScreenAuxiliary]
-        let root=Panel(monitor:monitor,job:job,onClose:{ [weak self] in self?.panel?.orderOut(nil) })
+        if !testing && !detailed && !job.active {
+            let view=QuickView(monitor,health:battery)
+            view.onDetails={ [weak self] showPerformance in
+                self?.showDetail(showPerformance ? "performance":"default",bench:self?.measuring==true)
+            }
+            p.setContentSize(QuickView.dimensions)
+            p.contentView=view
+            return p
+        }
+        let root=Panel(monitor:monitor,job:job,showPerformance:performance,onClose:{ [weak self] in self?.panel?.orderOut(nil) })
             .frame(maxHeight:.infinity,alignment:.top)
             .background(Color(nsColor:.windowBackgroundColor),in:RoundedRectangle(cornerRadius:16))
             .clipShape(RoundedRectangle(cornerRadius:16))
@@ -293,17 +424,81 @@ private final class ReadingsPanel:NSPanel {
         p.contentView=host
         return p
     }
+    @discardableResult private func openViewer(_ performance:Bool,probe:Bool=false,route:String="details")->Bool {
+        let anchor=item.button?.window
+        let screen=anchor?.screen ?? NSScreen.main
+        let bounds=screen?.visibleFrame ?? NSRect(x:0,y:0,width:1024,height:720)
+        if let viewer {viewer.send(command:"show",anchor:anchor?.frame,bounds:bounds);return true}
+        let host=PanelHost(monitor)
+        host.onExit={ [weak self] in self?.viewer=nil }
+        host.onTest={ [weak self] active in self?.externalTest=active;self?.refreshButton() }
+        host.onProbe={value in print("VIEWER",value);fflush(stdout)}
+        do {
+            try host.launch(performance:performance,anchor:anchor?.frame,bounds:bounds,probe:probe,route:route)
+            viewer=host;return true
+        }catch{return false}
+    }
+    private func showDetail(_ route:String,bench:Bool=false){
+        let anchor=item.button?.window
+        let bounds=(anchor?.screen ?? NSScreen.main)?.visibleFrame ?? .zero
+        let size=Dashboard.dimensions
+        panel?.orderOut(nil);panel=nil
+        if route=="default" || route=="reload",let p=monitor.sample?.point,p.peak>0,
+           bounds.height>=size.height+12, bounds.width>=size.width+12, !inspecting,viewer==nil {
+            let win=ReadingsPanel(contentRect:NSRect(origin:.zero,size:size),styleMask:.borderless,backing:.buffered,defer:false)
+            win.title="脉温 HeatTrail";win.statusButton=item.button;win.isReleasedWhenClosed=false
+            win.level=bench ? .normal:.floating;win.isOpaque=false;win.backgroundColor = .clear
+            win.isMovableByWindowBackground=true;win.hasShadow=true;win.hidesOnDeactivate=false
+            win.collectionBehavior=[.moveToActiveSpace,.fullScreenAuxiliary]
+            let dash=Dashboard(monitor)
+            dash.navigate={ [weak self] dest in self?.showDetail(dest,bench:bench) }
+            win.contentView=dash;panel=win
+            let x=max(bounds.minX+6,min((anchor?.frame.midX ?? bounds.midX)-size.width/2,bounds.maxX-size.width-6))
+            win.setFrameOrigin(NSPoint(x:x.rounded(),y:bounds.maxY-size.height-6))
+            // Keep normal accumulated counter windows. A detected limit
+            // automatically switches that tracker to two-second sampling.
+            monitor.processor.refreshIfStale();monitor.graphics.refreshIfStale()
+            monitor.dashboardVisible=true;monitor.requestRanking()
+            win.didHide={ [weak self,weak win] in
+                guard let self,self.panel === win else{return}
+                self.monitor.processor.detailVisible=false;self.monitor.graphics.detailVisible=false
+                self.monitor.dashboardVisible=false
+                DispatchQueue.main.async { [weak self,weak win] in
+                    guard let win,let self,self.panel === win,!win.isVisible else{return}
+                    win.contentView=nil;self.panel=nil
+                }
+            }
+            if bench {win.ignoresMouseEvents=true;win.order(.below,relativeTo:0);win.displayIfNeeded()}
+            else {NSApp.activate();win.makeKeyAndOrderFront(nil);win.orderFrontRegardless();win.watchOutsideClicks()}
+            return
+        }
+        if bench {print("dashboard unavailable");return}
+        if openViewer(route=="performance",route:route=="default" || route=="reload" ? "details":route){return}
+        detailed=true;performance=route=="performance";showPanel()
+    }
     private func showPanel(){
-        LoginSettings.shared.refresh()
-        monitor.processor.refreshIfStale()
-        monitor.graphics.refreshIfStale()
+        if viewer != nil {openViewer(false);return}
+        guard !measuring else{return}
+        if !testing && !job.active && !isOpen && panel != nil && quick == nil {
+            panel?.contentView=nil;panel=nil;monitor.shrinkDay()
+        }
         let p=panel ?? createPanel()
+        detailed=false
+        performance=false
+        let simple=p.contentView is QuickView
+        monitor.graphics.detailVisible = !simple;monitor.processor.detailVisible = !simple
+        if let view=p.contentView as? QuickView {view.render(battery)}
+        else {
+            LoginSettings.shared.refresh()
+            monitor.processor.refreshIfStale()
+            monitor.graphics.refreshIfStale()
+        }
         panel=p
         let anchor=item.button?.window
         let screen=anchor?.screen ?? NSScreen.main
         let bounds=screen?.visibleFrame ?? NSRect(x:0,y:0,width:1024,height:720)
-        let h=min(job.active ? 760.0:708.0,max(320.0,bounds.height-30))
-        let w:CGFloat=478
+        let h=simple ? QuickView.dimensions.height:min(job.active ? 760.0:708.0,max(320.0,bounds.height-30))
+        let w:CGFloat=simple ? QuickView.dimensions.width:478
         let hasAnchor=anchor.map { win in
             win.isVisible && (screen?.frame.intersects(win.frame) ?? false)
         } ?? false
@@ -332,8 +527,10 @@ private final class ReadingsPanel:NSPanel {
         panel?.orderOut(nil)
         freshness?.invalidate()
         NSWorkspace.shared.notificationCenter.removeObserver(self)
+        viewer?.stop()
         job.quitSafely()
         monitor.flush()
+        if measuring {try? FileManager.default.removeItem(at:root)}
         NSStatusBar.system.removeStatusItem(item)
     }
 
@@ -351,7 +548,7 @@ private final class ReadingsPanel:NSPanel {
             }
             @MainActor func readoutMatches(_ point:Point)->Bool {
                 guard !compact else {return button.image == nil && button.title.contains(MenuReading.title(point))}
-                let grid=MenuGrid(point,warning:point.heat>=2 || !monitor.fanWarnings.isEmpty,testing:job.active)
+                let grid=MenuGrid(point,warning:point.heat>=2 || point.pressure == .critical || !monitor.fanWarnings.isEmpty,testing:inspecting)
                 return lastGrid==grid && button.image?.isTemplate==true && button.image?.size.width==grid.width &&
                     button.image?.size.height==20 && button.frame.width>=grid.width &&
                     button.accessibilityValue() as? String == grid.summary
@@ -466,6 +663,13 @@ private final class ReadingsPanel:NSPanel {
 @main struct Pulse {
     @MainActor static func main() {
         let app=NSApplication.shared
+        if CommandLine.arguments.contains("--panel-child") {
+            let detail=DetailApp()
+            app.setActivationPolicy(.accessory)
+            app.delegate=detail
+            withExtendedLifetime(detail){app.run()}
+            return
+        }
         let controller=MenuController()
         app.setActivationPolicy(.accessory)
         app.delegate=controller

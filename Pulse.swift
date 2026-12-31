@@ -2,7 +2,7 @@ import SwiftUI
 import AppKit
 
 enum Pane: String,CaseIterable {
-    case heat="散热", apps="应用", events="记录", day="24 小时", ssd="SSD", check="验机"
+    case heat="散热", trends="趋势", apps="应用", events="记录", day="24 小时", ssd="SSD", check="验机"
 }
 
 private enum Palette {
@@ -116,12 +116,7 @@ private struct SensorOverview:View {
     }
 }
 
-private struct TemperatureTrace:Identifiable {
-    let id:String
-    let tint:Color
-    let field:KeyPath<Point,Double?>
-}
-private extension Point {
+extension Point {
     var usablePeak:Double? {peak>0 && peak.isFinite ? peak:nil}
     var usableMedian:Double? {median>0 && median.isFinite ? median:nil}
 }
@@ -150,89 +145,25 @@ struct ThermalWindow {
     }
 }
 
-private struct ThermalPlot:View {
+private struct ThermalPlot:NSViewRepresentable {
     let window:ThermalWindow
     let minutes:Int
     let end:Date
-    let traces:[TemperatureTrace]
     @Binding var focus:Date?
-    var body:some View {
-        let values=window.values
-        let all=traces.flatMap { line in values.compactMap{$0[keyPath:line.field]} }
-        let lo=min(20.0,floor((all.min() ?? 20)/20)*20)
-        let hi=max(80.0,ceil(((all.max() ?? 75)+2)/20)*20)
-        let span=Double(minutes*60)
-        let origin=end.addingTimeInterval(-span)
-        GeometryReader { geo in
-            let w=max(1,geo.size.width-33)
-            let h=max(1,geo.size.height-25)
-            Canvas { context,size in
-                func x(_ t:Date)->CGFloat {28+w*t.timeIntervalSince(origin)/span}
-                func y(_ v:Double)->CGFloat {5+h*(hi-v)/(hi-lo)}
-                for t in stride(from:lo,through:hi,by:20) {
-                    let level=y(t)
-                    context.fill(Path(CGRect(x:28,y:level,width:w,height:0.6)),with:.color(.secondary.opacity(0.24)))
-                    context.draw(Text(fmt(t,digits:0)).font(.system(size:10)).foregroundColor(.secondary),
-                                 at:CGPoint(x:22,y:level),anchor:.trailing)
-                }
-                for i in 0...4 {
-                    let date=origin.addingTimeInterval(span*Double(i)/4)
-                    let label=i==4 ? tr("现在","Now"):clockText(date,seconds:minutes==5)
-                    context.draw(Text(label).font(.system(size:10)).foregroundColor(.secondary),
-                                 at:CGPoint(x:28+w*CGFloat(i)/4,y:size.height-6),
-                                 anchor:i==0 ? .leading:(i==4 ? .trailing:.center))
-                }
-                if let focus,focus>=origin,focus<=end {
-                    context.fill(Path(CGRect(x:x(focus)-0.5,y:1,width:1,height:h+8)),with:.color(.primary.opacity(0.45)))
-                }
-                for trace in traces {
-                    var line=Path(),previous:Date?,last:CGPoint?,chosen:CGPoint?,length=0
-                    func dot(_ v:CGPoint,highlight:Bool=false) {
-                        if highlight {
-                            let ring=Path(ellipseIn:CGRect(x:v.x-5,y:v.y-5,width:10,height:10))
-                            context.fill(ring,with:.color(Color(nsColor:.windowBackgroundColor)))
-                            context.stroke(ring,with:.color(trace.tint),lineWidth:1.2)
-                        }
-                        let mark=Path(ellipseIn:CGRect(x:v.x-2.7,y:v.y-2.7,width:5.4,height:5.4))
-                        context.fill(mark,with:.color(trace.tint))
-                    }
-                    for point in values {
-                        guard let value=point[keyPath:trace.field] else {
-                            if length==1,let last {dot(last)}
-                            length=0;previous=nil;last=nil
-                            continue
-                        }
-                        let loc=CGPoint(x:x(point.at),y:y(value))
-                        if point.at==focus {chosen=loc}
-                        if let previous,point.at.timeIntervalSince(previous)<=15 {line.addLine(to:loc)}
-                        else {
-                            if length==1,let last {dot(last)}
-                            length=0
-                            line.move(to:loc)
-                        }
-                        length+=1;last=loc;previous=point.at
-                    }
-                    context.stroke(line,with:.color(trace.tint),style:StrokeStyle(lineWidth:1.9,lineCap:.round,lineJoin:.round))
-                    if let last {dot(last)}
-                    if let chosen {dot(chosen,highlight:true)}
-                }
-                if all.isEmpty {
-                    context.draw(Text(tr("暂无读数","No readings for this view")).font(.caption),at:CGPoint(x:size.width/2,y:h/2))
-                }
-            }.contentShape(Rectangle())
-                .gesture(DragGesture(minimumDistance:0).onChanged{ drag in
-                    let position=min(1,max(0,(drag.location.x-28)/w))
-                    focus=window.nearest(origin.addingTimeInterval(position*span))
-                })
-        }.frame(height:98)
-        .accessibilityLabel(tr("温度趋势，近 \(minutes) 分钟","Temperature trend, last \(minutes) minutes"))
-        .accessibilityValue(traces.map{ trace in
-            trace.id+" "+temp(values.compactMap{$0[keyPath:trace.field]}.max() ?? -1)
-        }.joined(separator:", "))
-        .help(tr("点击或沿曲线拖动，查看同一时刻的读数和应用。","Click or drag along the chart to inspect readings and apps."))
+    func makeNSView(context:Context)->TemperatureGraph {TemperatureGraph(frame:.zero)}
+    func updateNSView(_ v:TemperatureGraph,context:Context) {
+        v.selectPoint={focus=$0}
+        if v.end != end || v.minutes != minutes || v.data.combined != window.combined || v.selected != focus {
+            v.update(window,end,minutes,focus)
+        }
     }
 }
 
+private struct TemperatureTrace:Identifiable {
+    let id:String
+    let tint:Color
+    let field:KeyPath<Point,Double?>
+}
 struct ClockReadout:View {
     @ObservedObject var tracker:ClockTracker
     @State private var details=false
@@ -392,7 +323,7 @@ struct ThermalPane:View {
                 Button {showingTop=true} label:{
                     HStack(spacing:4) {
                         Text(tr("CPU 占用最高","Top CPU")).foregroundStyle(.secondary).fixedSize()
-                        Text(ui(row.name)).truncationMode(.middle)
+                        Text(ui(processLabel(row.name))).truncationMode(.middle)
                         Text(tr("占整机 ","Total ")+CPUScale.system.shareText(row.cpu)).fontWeight(.semibold).fixedSize()
                         Image(systemName:"chevron.down").font(.caption2)
                     }
@@ -450,7 +381,7 @@ struct ThermalPane:View {
                     Text(tr("5 分","5m")).tag(5);Text(tr("30 分","30m")).tag(30)
                 }.labelsHidden().pickerStyle(.segmented).frame(width:86).controlSize(.small)
             }.lineLimit(1).minimumScaleFactor(0.8)
-            ThermalPlot(window:window,minutes:minutes,end:p.at,traces:traces,focus:$focus)
+            ThermalPlot(window:window,minutes:minutes,end:p.at,focus:$focus).frame(height:98).help(tr("拖动曲线回看","Drag to inspect"))
             Group {
                 if let selected {summary(selected)}
                 else {controls(window)}
@@ -550,8 +481,13 @@ struct AppsPane:View{
     @Binding var sort:Int
     @Binding var background:Bool
     private let scale=CPUScale.system
+    @Binding var memorySource:MemorySource?
+    let select:(Item)->Void
     private var apps:[Item] {
-        sample.apps.filter{!background || $0.id != monitor.front}
+        sample.apps.filter{ app in
+            (!background || app.id != monitor.front) &&
+            (sort != 1 || memorySource == nil || memorySource == MemorySource(app.id))
+        }
             .sorted{sort==0 ? $0.cpu>$1.cpu : $0.mb>$1.mb}
     }
     var body:some View{
@@ -563,8 +499,15 @@ struct AppsPane:View{
                 Spacer()
                 Toggle(tr("仅看非前台","Background only"),isOn:$background).toggleStyle(.checkbox)
             }
+            if sort==1 {
+                MemoryDetailCard(sample:sample,source:$memorySource)
+            }
+            let visibleApps=apps
             if sample.apps.isEmpty {Text(tr("无法读取应用列表。","No app readings available."))}
-            else if let warning=monitor.notices.first(where:{$0.memory == (sort==1)}) {
+            else if visibleApps.isEmpty {Text(tr("此筛选条件下没有进程。","No processes match these filters."))}
+            else if let warning=monitor.notices.first(where:{ notice in
+                notice.memory == (sort==1) && visibleApps.contains(where:{$0.id==notice.appID})
+            }) {
                 Text(tr("持续占用 · ","Sustained · ")+eventText(warning.memory ? "内存":"CPU",warning.title)).foregroundStyle(.secondary).lineLimit(1)
                     .truncationMode(.middle).help(eventText(warning.memory ? "内存":"CPU",warning.title))
             } else {
@@ -572,14 +515,15 @@ struct AppsPane:View{
                     .foregroundStyle(.secondary)
             }
             HStack(spacing:6){
-                Text(tr("应用或进程","App or process"));Spacer()
+                Text(tr("点按查看建议","Select for advice"));Spacer()
                 Text(tr("单核 CPU","1 core")).frame(width:74,alignment:.trailing).help(tr("以一个核心为 100%，多线程可以超过 100%。","100% means one busy core. Multithreaded apps can exceed 100%."))
                 Text(tr("占整机 CPU","Total CPU")).frame(width:78,alignment:.trailing).help(scale.explanation)
                 Text(tr("驻留内存","Resident")).frame(width:80,alignment:.trailing).help(tr("进程当前驻留在物理内存中的容量，可能包含共享页。","Physical memory currently used. Shared pages may be included."))
-            }.padding(.trailing,8).font(.caption).foregroundStyle(.secondary)
+            }.padding(.trailing,24).font(.caption).foregroundStyle(.secondary)
             ScrollView{
                 LazyVStack(spacing:0){
-                    ForEach(apps.prefix(80)){a in
+                    ForEach(visibleApps.prefix(80)){a in
+                        Button {select(a)} label:{
                         HStack(spacing:6){
                             HStack(spacing:4) {
                                 Text(ui(a.name)).truncationMode(.middle)
@@ -589,7 +533,9 @@ struct AppsPane:View{
                             Text(scale.shareText(a.cpu)).foregroundStyle(.teal).fontWeight(.semibold)
                                 .frame(width:78,alignment:.trailing)
                             Text(size(a.mb)).frame(width:80,alignment:.trailing)
-                        }.lineLimit(1).frame(height:28).help(a.id)
+                            Image(systemName:"chevron.right").font(.caption2).foregroundStyle(.secondary).frame(width:10)
+                        }.lineLimit(1).frame(height:29).contentShape(Rectangle())
+                        }.buttonStyle(.plain).help(tr("查看建议 · ","Review · ")+a.id)
                             .accessibilityElement(children:.ignore)
                             .accessibilityLabel(tr("\(a.name)，\(a.count) 个进程，单核 CPU \(fmt(a.cpu,"%"))，约占整机 CPU \(scale.shareText(a.cpu))，驻留内存 \(size(a.mb))",
                                                     "\(a.name), \(a.count) processes, \(fmt(a.cpu,"%")) of one core, \(scale.shareText(a.cpu)) of total CPU, \(size(a.mb)) resident"))
@@ -633,7 +579,7 @@ struct EventRow:View {
                 Text(tr("风扇 \(index+1)　实测 \(rpm(fan.actual)) / 目标 \(rpm(fan.target)) RPM","Fan \(index+1)  actual \(rpm(fan.actual)) / target \(rpm(fan.target)) RPM"))
             }
             if let top=e.top {Rankings(top:top).foregroundStyle(.primary)}
-            else {Text(tr("CPU 占用首位（单核） · ","Top CPU (1 core) · ")+e.lead).lineLimit(1)}
+            else {Text(tr("CPU 占用首位（单核） · ","Top CPU (1 core) · ")+processLabel(e.lead)).lineLimit(1)}
         }.font(.caption).foregroundStyle(.secondary).frame(maxWidth:.infinity,alignment:.leading)
             .padding(.top,4)
     }
@@ -765,7 +711,6 @@ struct CheckPane:View{
                     Text(tr("Apple 诊断独立运行，无需导入脉温数据。本窗口不会执行关机。","Apple Diagnostics runs separately. This panel will not shut down your Mac."))
                         .font(.caption).foregroundStyle(.secondary)
                     HStack{
-                        Link(tr("Apple 官方说明","Apple instructions"),destination:URL(string:tr("https://support.apple.com/zh-cn/102550","https://support.apple.com/en-us/102550"))!)
                         Spacer()
                         Button(tr("知道了","Done")){diagnostics=false}
                     }
@@ -788,17 +733,38 @@ struct Panel:View {
     @ObservedObject var job:Inspection
     @State var pane:Pane = .heat
     @State var focus:Date? = nil
-    @State private var background=true
+    @State var background=true
     @State private var appSort=0
+    @State private var memorySource:MemorySource?
+    @State private var review:ProcessReview?
+    @State var showAlerts=false
+    @State var showPerformance=false
+    @State private var report:HealthReport?
     var onClose:(()->Void)? = nil
     private var availableHeight:CGFloat {
         let h=(NSScreen.main?.visibleFrame.height ?? 800)-72
         return min(max(h,330),job.active ? 760:708)
     }
     var body:some View {
-        ViewThatFits(in:.vertical) {
-            bodyContent
-            ScrollView {bodyContent}
+        Group {
+            if let review {
+                ProcessAdvicePane(review:review,close:{self.review=nil})
+            } else if showPerformance {
+                PerformancePane(monitor:monitor,openMemory:{
+                    pane = .apps;appSort=1;background=false;memorySource=nil;showPerformance=false
+                },openCPU:{
+                    pane = .apps;appSort=0;background=false;memorySource=nil;showPerformance=false
+                },close:{showPerformance=false})
+            } else if let report {
+                HealthReportView(report:report,refresh:{self.report=HealthReport(monitor,testing:job.active)},close:{self.report=nil})
+            } else if showAlerts {
+                ScrollView {AlertSettings(center:.shared,close:{showAlerts=false})}
+            } else {
+                ViewThatFits(in:.vertical) {
+                    bodyContent
+                    ScrollView {bodyContent}
+                }
+            }
         }
         .frame(width:478).frame(maxHeight:availableHeight)
         .monospacedDigit()
@@ -823,6 +789,16 @@ struct Panel:View {
                         Spacer()
                         Button(job.stopping ? tr("停止中…","Stopping…") : tr("停止验机","Stop test"),role:.destructive){job.stop()}.disabled(job.stopping)
                     }.padding(8).background(.orange.opacity(0.11),in:RoundedRectangle(cornerRadius:8))
+                }
+                HStack {
+                    Button {pane = .day} label:{
+                        Label(tr("24 小时记录","24h history"),systemImage:"clock")
+                    }.buttonStyle(.borderedProminent).tint(.teal)
+                    Spacer()
+                    Button(tr("记录卡顿","Mark slowdown")){
+                        monitor.mark("卡顿");pane = .events
+                    }.disabled(Date().timeIntervalSince(p.at)>15 || job.active)
+                    Button(tr("优化与对比","Optimize")){showPerformance=true}
                 }
                 SensorOverview(p:p)
                 Button {
@@ -850,14 +826,17 @@ struct Panel:View {
                     ClockReadout(tracker:monitor.graphics)
                 }
                 Picker(tr("查看","View"),selection:$pane){
-                    ForEach(Pane.allCases,id:\.self){i in Text(ui(i.rawValue)).tag(i)}
+                    ForEach(Pane.allCases,id:\.self){i in Text(i == .trends ? tr("趋势","Trends"):ui(i.rawValue)).tag(i)}
                 }.labelsHidden().pickerStyle(.segmented).frame(maxWidth:.infinity).onChange(of:pane){focus=nil}
                 Group {
                     switch pane {
+                    case .trends:TrendPane(monitor:monitor,job:job,ssd:monitor.ssd,point:p,openReport:{report=HealthReport(monitor,testing:job.active)})
                     case .heat:ThermalPane(monitor:monitor,p:p,focus:$focus)
-                    case .apps:AppsPane(monitor:monitor,sample:s,sort:$appSort,background:$background)
+                    case .apps:AppsPane(monitor:monitor,sample:s,sort:$appSort,background:$background,memorySource:$memorySource){ item in
+                        review=ProcessReview(item,sample:s,front:monitor.front)
+                    }
                     case .events:EventsPane(monitor:monitor)
-                    case .day:HistoryPane(monitor:monitor)
+                    case .day:HistoryPane(monitor:monitor).onAppear{monitor.expandDay()}
                     case .ssd:SSDPane(health:monitor.ssd)
                     case .check:CheckPane(job:job,point:p)
                     }
@@ -873,11 +852,19 @@ struct Panel:View {
                         language.select(english:!language.english)
                     }.buttonStyle(.link).help(tr("切换至英文界面","Switch to Simplified Chinese"))
                     Spacer()
+                    Button {showAlerts=true} label:{
+                        Image(systemName:"bell.badge").frame(width:22,height:18)
+                    }.help(tr("本机提醒","Local alerts"))
+                     .accessibilityLabel(tr("本机提醒","Local alerts"))
+                    Spacer()
                     LoginControl()
                     Spacer()
                     Text(monitor.sample.map{clockText($0.point.at)} ?? "—").font(.caption).foregroundStyle(.secondary)
                     Spacer()
-                    Button(tr("退出脉温","Quit")){NSApp.terminate(nil)}.disabled(job.active)
+                    Button(tr("退出脉温","Quit")){
+                        if let relay=monitor.relay {relay("quit")}
+                        else {NSApp.terminate(nil)}
+                    }.disabled(job.active)
                         .help(tr("验机时请先停止测试。","Stop the test before quitting."))
                 }
             } else {

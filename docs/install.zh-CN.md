@@ -1,24 +1,24 @@
-# 安装脉温 2.8.0
+# 安装脉温 3.0.10
 
-[返回首页](../README.zh-CN.md) · [English](install.md) · [下载 30 秒安装视频 (MP4)](https://github.com/jacklee1413/MacPulse/releases/download/v2.8.0/HeatTrail-2.8.0-install-zh.mp4) · [GitHub Release](https://github.com/jacklee1413/MacPulse/releases/tag/v2.8.0)
+[返回首页](../README.zh-CN.md) · [English](install.md) · [GitHub Release](https://github.com/jacklee1413/MacPulse/releases/tag/v3.0.10)
 
 **Apple 芯片 · macOS 14+ · 未经 Apple 公证。** 仅有临时签名，首次打开可能受阻。请先确认来源可信。
 
 在苹果菜单的「关于本机」确认芯片和 macOS 版本。不支持 Intel。仅在一台 M5 Pro MacBook Pro 上核对过硬件读数。
 
-<a href="https://github.com/jacklee1413/MacPulse/releases/download/v2.8.0/HeatTrail-2.8.0-arm64.zip"><img src="../assets/install/download-zh.png" width="326" alt="安装脉温 2.8.0 · ZIP"></a>
+[**下载脉温 3.0.10 · Apple 芯片版 ZIP**](https://github.com/jacklee1413/MacPulse/releases/download/v3.0.10/HeatTrail-3.0.10-arm64.zip)
 
-下图为操作示意，菜单栏读数为模拟值。系统版本不同，界面和提示文字可能有所变化。
+下图沿用旧版安装示意，菜单栏读数为模拟值。请下载上方的 3.0.10 压缩包。系统版本不同，界面和提示文字可能有所变化。
 
 ## 1. 下载应用压缩包
 
-在项目首页点击「下载脉温 2.8.0」，或在发布页 Assets 里选择 HeatTrail-2.8.0-arm64.zip。GitHub 的 Source code 仅含源码，需要自行编译。请核对发布者 jacklee1413 和仓库 MacPulse。
+在项目首页点击「下载脉温 3.0.10」，或在发布页 Assets 里选择 HeatTrail-3.0.10-arm64.zip。GitHub 的 Source code 仅含源码，需要自行编译。请核对发布者 jacklee1413 和仓库 MacPulse。
 
 ![下载应用压缩包](../assets/install/zh-1.png)
 
-可选校验 · [SHA256SUMS.txt](https://github.com/jacklee1413/MacPulse/releases/download/v2.8.0/SHA256SUMS.txt) · ZIP SHA-256
+可选校验 · [SHA256SUMS.txt](https://github.com/jacklee1413/MacPulse/releases/download/v3.0.10/SHA256SUMS.txt) · ZIP SHA-256
 
-`8a5162ab956f34133bb0824da899beb745418251bfaf50cecc70941ef0caa574`
+`ee700585da71de8508b75f8de58f02488f71166c516ad2474a48b1e66b1483e8`
 
 校验值可以核对文件是否一致，无法证明开发者身份。
 
@@ -50,7 +50,7 @@
 
 ## 6. 看菜单栏，点击温度
 
-脉温在屏幕顶部菜单栏运行。等待第一轮采样，点击温度展开，点面板外或按 Esc 收起。在面板底部切换中文或英文。缺失读数显示为「—」。日常监测不需要启动验机测试。
+脉温在屏幕顶部菜单栏运行。等待第一轮采样，点击温度展开，点面板外或按 Esc 收起。在「详细数据」面板底部切换中文或英文。缺失读数显示为「—」。日常监测不需要启动验机测试。
 
 ![看菜单栏，点击温度](../assets/install/zh-6.png)
 

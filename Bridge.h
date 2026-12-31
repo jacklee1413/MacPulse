@@ -1,4 +1,5 @@
 #pragma once
+typedef struct { double privateGB, wiredGB, compressedGB; } PulseMemoryData;
 typedef struct {
     double peak, median, cpu, ramGB, gpu;
     double rpm1, target1, rpm2, target2;
@@ -9,6 +10,7 @@ typedef struct {
     double cpuMean, gpuMean, batteryMean, batteryPercent;
     int cpuSensors, gpuSensors, batterySensors;
     double leftDuctC, rightDuctC;
+    PulseMemoryData memory;
 } PulseData;
 PulseData pulseSample(void);
 PulseData pulseDashboardSample(void);

@@ -90,6 +90,7 @@ struct Point: Identifiable, Codable {
     var memoryPercent:Double? { Self.percent(used:used,total:Self.memoryGB) }
     let gpuState: Int?
     let pressure: MemoryPressure?
+    let memoryBreakdown:MemoryBreakdown?
     var id: Date { at }
     var fans: [FanValue] {
         Array([FanValue(actual:rpm1,target:target1),FanValue(actual:rpm2,target:target2)].prefix(max(0,fanCount)))
@@ -97,6 +98,7 @@ struct Point: Identifiable, Codable {
     static func capture() -> Point { Point(pulseDashboardSample(),pressure:MemoryPressure.read()) }
     init(_ value: PulseData, at date: Date = Date(),pressure:MemoryPressure? = nil) {
         self.pressure=pressure
+        memoryBreakdown=MemoryBreakdown(value.memory,used:value.ramGB,total:Self.memoryGB)
         at=date;peak=value.peak;median=value.median;cpu=value.cpu;gpu=value.gpu;used=value.ramGB
         systemW=value.systemW;cpuW=value.cpuW;gpuW=value.gpuW
         rpm1=value.rpm1;rpm2=value.rpm2;target1=value.target1;target2=value.target2
@@ -124,12 +126,15 @@ struct Point: Identifiable, Codable {
         return charging == 1 ? "接电 · 充电中" : "已接电"
     }
 }
-struct Item: Identifiable {
+struct Item: Identifiable,Codable {
     let id: String
     var cpu=0.0, mb=0.0, count=0
-    var name: String { ((id as NSString).lastPathComponent as NSString).deletingPathExtension }
+    var name: String {
+        let name=(id as NSString).lastPathComponent
+        return name.hasSuffix(".app") ? String(name.dropLast(4)):name
+    }
 }
-struct Sample {
+struct Sample:Codable {
     let point: Point
     let apps: [Item]
     let appsAt: Date
@@ -146,27 +151,91 @@ struct Sample {
         let p=Process(), pipe=Pipe()
         p.executableURL=URL(fileURLWithPath:"/bin/ps")
         // comm is the executable, not argv, so document names and command arguments are excluded.
+        // LaunchServices may give a menu-bar app the C locale. Darwin ps then
+        // prints Chinese path bytes in vis notation. Request literal UTF-8 and decimal dots.
+        p.environment=["LC_ALL":"en_US.UTF-8"]
         p.arguments=["-Aww","-o","%cpu=,rss=,comm="]
         p.standardOutput=pipe
         do { try p.run() } catch { return [] }
-        let data=pipe.fileHandleForReading.readDataToEndOfFile()
+        let result=Self.group(pipe.fileHandleForReading)
         p.waitUntilExit()
-        return Self.group(String(decoding:data,as:UTF8.self))
+        return p.terminationStatus == 0 ? result : []
     }
-    static func group(_ text: String) -> [Item] {
+    static func group(_ text:String) -> [Item] {
         var grouped=[String:Item]()
-        for line in text.split(separator:"\n") {
+        text.enumerateLines { line,_ in accumulate(line,into:&grouped) }
+        return Array(grouped.values)
+    }
+    // Bound the live ps buffer. Split on byte 10 before decoding, so a chunk
+    // boundary in a multibyte filename never changes the application identity.
+    static func group(_ handle:FileHandle) -> [Item] {
+        var grouped=[String:Item](),tail=[UInt8]()
+        while let chunk=try? handle.read(upToCount:16384),!chunk.isEmpty {
+            chunk.withUnsafeBytes { (raw:UnsafeRawBufferPointer) in
+                let buf=raw.bindMemory(to:UInt8.self)
+                var start=0
+                for i in buf.indices where buf[i]==10 {
+                    if tail.isEmpty {parse(buf[start..<i],into:&grouped)}
+                    else {
+                        tail.append(contentsOf:buf[start..<i])
+                        accumulate(String(decoding:tail,as:UTF8.self),into:&grouped)
+                        tail.removeAll(keepingCapacity:true)
+                    }
+                    start=i+1
+                }
+                if start<buf.count {tail.append(contentsOf:buf[start...])}
+            }
+        }
+        if !tail.isEmpty {accumulate(String(decoding:tail,as:UTF8.self),into:&grouped)}
+        return Array(grouped.values)
+    }
+    private static func parse(_ b:Slice<UnsafeBufferPointer<UInt8>>,into grouped:inout [String:Item]){
+        var i=b.startIndex,end=b.endIndex
+        func slow(){accumulate(String(decoding:b,as:UTF8.self),into:&grouped)}
+        func skip(){while i<end && (b[i]==32 || b[i]==9){i+=1}}
+        func number()->Double? {
+            skip()
+            var x=0.0,div=1.0,decimal=false
+            let start=i
+            while i<end {
+                let a=b[i]
+                if a==46 && !decimal {decimal=true}
+                else if a>=48 && a<=57 {x=x*10+Double(a-48);if decimal{div*=10}}
+                else {break}
+                i+=1
+            }
+            guard i>start,i<end,(b[i]==32 || b[i]==9),x.isFinite,div.isFinite else{return nil}
+            return x/div
+        }
+        guard let cpu=number(),let kb=number() else {slow();return}
+        skip()
+        let start=i
+        while end>start && (b[end-1]==32 || b[end-1]==9 || b[end-1]==13){end-=1}
+        guard end>start else{return}
+        var cut=end,escaped=false
+        while i+4<end {
+            if b[i]==77 && b[i+1]==45 {escaped=true}
+            if b[i]==46 && b[i+1]==97 && b[i+2]==112 && b[i+3]==112 && b[i+4]==47 {
+                cut=i+4;break
+            }
+            i+=1
+        }
+        if escaped || (b[end-1]==101 && b[start..<end].suffix(20).elementsEqual("/Helpers/CheckEngine".utf8)) {slow();return}
+        let id=String(decoding:b[start..<cut],as:UTF8.self)
+        var item=grouped[id] ?? Item(id:id)
+        item.cpu+=cpu;item.mb+=kb/1024;item.count+=1
+        grouped[id]=item
+    }
+    private static func accumulate(_ line:String,into grouped:inout [String:Item]) {
             let f=line.split(maxSplits:2,whereSeparator:{$0.isWhitespace})
             guard f.count==3,let cpu=Double(f[0]),cpu.isFinite,cpu>=0,
-                  let kb=Double(f[1]),kb.isFinite,kb>=0 else {continue}
-            let path=String(f[2]).trimmingCharacters(in:.whitespaces)
+                  let kb=Double(f[1]),kb.isFinite,kb>=0 else {return}
+            let path=processLabel(String(f[2]).trimmingCharacters(in:.whitespaces))
             let key=path.range(of:".app/").map{String(path[..<path.index(before:$0.upperBound)])} ?? path
             let id=path.hasSuffix("/Helpers/CheckEngine") ? "脉温验机" : key
             var x=grouped[id] ?? Item(id:id)
             x.cpu+=cpu; x.mb+=kb/1024; x.count+=1
             grouped[id]=x
-        }
-        return Array(grouped.values)
     }
 }
 
@@ -182,9 +251,13 @@ struct Event: Identifiable,Codable {
     var top:TopApps?
     var limit:ClockLimit? {cpuLimit ?? gpuLimit}
 }
-struct Notice: Identifiable {
+struct Notice: Identifiable,Codable {
     let id, title: String
     let memory: Bool
+    var appID:String {
+        guard let separator=id.lastIndex(of:"·") else{return id}
+        return String(id[..<separator])
+    }
 }
 
 enum Storage {
@@ -206,15 +279,74 @@ enum Storage {
 
 final class Monitor: ObservableObject {
     let ssd:SSDMonitor
+    var relay:((String)->Void)?
+    var comparison=Comparison()
+    var detailsVisible=false
+    var dashboardVisible=false
+    var eventVersion=0
+    func compare(_ command:String){
+        if let relay {relay(command);return}
+        objectWillChange.send()
+        comparison.handle(command,history:history,now:Date(),testing:inspectionActive())
+    }
+    func display(_ frame:PanelFrame) {
+        if let points=frame.history {history=points;recentTops=frame.tops ?? [:]}
+        if let s=frame.sample {
+            if let last=history.last, s.point.at<last.at || s.point.at.timeIntervalSince(last.at)>15 {history=[];recentTops=[:]}
+            if history.last?.at != s.point.at {history.append(s.point)}
+            recentTops[s.point.at]=TopApps(s)
+            while let first=history.first,s.point.at.timeIntervalSince(first.at)>1800 {
+                recentTops[first.at]=nil;history.removeFirst()
+            }
+        }
+        if frame.history != nil || frame.full {trail=DayTrail(frame.tail)}
+        else {trail.refreshTail(frame.tail)}
+        if let list=frame.events {events=list}
+        comparison=frame.comparison;trends=frame.trends;front=frame.front
+        fanWarnings=frame.fans;notices=frame.notices;storageWarning=frame.warning
+        trailUnavailable=frame.unavailable;expanding=frame.expanding
+        ssd.display(frame.ssd,busy:frame.polling)
+        sample=frame.sample
+    }
+    private(set) var trends:Trends
+    var inspectionActive:()->Bool = {false}
+    var onTrend:((Int)->Void)?
+    private var lastHeatNotice:Date?
+    private var burst=BurstPolicy()
+    private var extra:Timer?
     let graphics=ClockTracker(.gpu),processor=ClockTracker(.cpu)
     private var limitsDirty=false
     @Published var sample: Sample?
-    @Published var history=[Point]()
+    private(set) var history=[Point]()
     // Hold only the aligned top three alongside the in-memory 30-minute plot.
     private(set) var recentTops=[Date:TopApps]()
-    @Published private(set) var trail=DayTrail()
+    // Both mutations are synchronized with a published sample on the main queue.
+    private(set) var trail=DayTrail()
     @Published private(set) var trailUnavailable=false
     private var trailStore:TrailStore?
+    private var cacheEpoch=0
+    private var keepFullDay=false
+    @Published private(set) var expanding=false
+    func expandDay(){
+        if let relay {relay("day");return}
+        guard let store=trailStore,!keepFullDay,!trailUnavailable else{return}
+        keepFullDay=true
+        let epoch=cacheEpoch,now=sample?.point.at ?? Date()
+        expanding=true
+        writer.async { [weak self] in
+            let rows=try? store.load(now:now)
+            DispatchQueue.main.async { [weak self] in
+                guard let self, self.cacheEpoch==epoch else{return}
+                if let rows { self.trail.mergeOlder(rows) }
+                else {self.trailUnavailable=true}
+                self.expanding=false
+            }
+        }
+    }
+    func shrinkDay(){
+        cacheEpoch+=1;keepFullDay=false;expanding=false
+        if trailStore != nil && !trailUnavailable {trail.trimCache()}
+    }
     @Published var notices=[Notice]()
     @Published var events=[Event]()
     @Published var front=""
@@ -233,11 +365,12 @@ final class Monitor: ObservableObject {
     static let retention = 240
     init(start: Bool = true, folder: URL? = Storage.base, now:Date=Date()) {
         self.folder=folder
+        trends=Trends(folder:folder,now:now)
         ssd=SSDMonitor(folder:folder)
         if let folder {
             do {
                 let store=try TrailStore(folder:folder)
-                trail=try store.load(now:now)
+                trail=try store.load(now:now,limit:DayTrail.hotCount)
                 trailStore=store
             } catch { trailUnavailable=true }
         }
@@ -262,8 +395,35 @@ final class Monitor: ObservableObject {
     }
     deinit { timer?.invalidate() }
     func tick(){
+        if let relay {relay("tick");return}
         ssd.poll()
         guard !busy else {return}; busy=true
+        let last=sample?.point
+        let age=latestApps.map{Date().timeIntervalSince($0.date)} ?? 100
+        // The graph still samples every five seconds. Low-load dashboard
+        // rankings have a visible timestamp. A spike requests fresh attribution.
+        let maxAge:TimeInterval=dashboardVisible ? 8:13
+        if detailsVisible || inspectionActive() || age<0 || age>=maxAge || last.map(needsRanking) == true {
+            requestRanking()
+        }
+        sampler.async { [weak self] in
+            let point=Point.capture()
+            DispatchQueue.main.async { [weak self] in
+                guard let self else {return}
+                let active=NSWorkspace.shared.frontmostApplication
+                if active?.bundleIdentifier != Bundle.main.bundleIdentifier {
+                    self.front=active?.bundleURL?.path ?? ""
+                }
+                let apps=self.latestApps.flatMap { abs(point.at.timeIntervalSince($0.date))<17 ? $0.items : nil }
+                if self.needsRanking(point),abs(point.at.timeIntervalSince(self.latestApps?.date ?? .distantPast))>2 {self.requestRanking()}
+                self.update(Sample(point:point,apps:apps ?? [],appsAt:self.latestApps?.date))
+            }
+        }
+    }
+    private func needsRanking(_ p:Point)->Bool {
+        p.pressure != .normal || p.cpu>=35 || p.gpu>=60 || p.heat>0 || p.peak>=75
+    }
+    func requestRanking(){
         // A slow process listing must never delay a temperature reading.
         if !collecting {
             collecting=true
@@ -278,25 +438,39 @@ final class Monitor: ObservableObject {
                 }
             }
         }
-        sampler.async { [weak self] in
-            let point=Point.capture()
-            DispatchQueue.main.async { [weak self] in
-                guard let self else {return}
-                let active=NSWorkspace.shared.frontmostApplication
-                if active?.bundleIdentifier != Bundle.main.bundleIdentifier {
-                    self.front=active?.bundleURL?.path ?? ""
-                }
-                let apps=self.latestApps.flatMap { abs(point.at.timeIntervalSince($0.date))<8 ? $0.items : nil }
-                self.update(Sample(point:point,apps:apps ?? [],appsAt:self.latestApps?.date))
-            }
-        }
     }
     // The process list can finish just after the temperature. Only backfill
     // records from that sample, never a previous spike or an older event.
+    private var rankedAt:Date?
+    private func updateNotices(_ s:Sample){
+        // A cached app list cannot supply additional evidence of sustained use.
+        guard abs(s.appsAt.timeIntervalSince(s.point.at))<=2,rankedAt != s.appsAt else{return}
+        let now=s.appsAt
+        if let rankedAt, !(0...18).contains(now.timeIntervalSince(rankedAt)) {since.removeAll();notices=[]}
+        rankedAt=now
+        var next=[String:Date](),ns=[Notice]()
+        let existing=Set(notices.map(\.id))
+        for a in s.apps where a.id != front && a.id != "脉温验机" {
+            for (kind,high) in [("CPU",a.cpu>=50),("内存",a.mb>=2048)] where high {
+                let key=a.id+"·"+kind,start=since[key] ?? now
+                next[key]=start
+                if now.timeIntervalSince(start)>=29.5 {
+                    let label=a.name+" · "+(kind=="CPU" ? "单核 "+fmt(a.cpu,"%")+" ≈ 占整机 "+CPUScale.system.shareText(a.cpu) : "驻留 "+size(a.mb))
+                    ns.append(.init(id:key,title:label,memory:kind=="内存"))
+                    if !existing.contains(key){record(kind,label,s)}
+                }
+            }
+        }
+        since=next
+        notices=ns.sorted { $0.memory == $1.memory ? $0.title<$1.title : !$0.memory }
+    }
     func attachApps(_ items:[Item],at:Date) {
         guard let point=sample?.point,abs(point.at.timeIntervalSince(at))<=2 else {return}
         let updated=Sample(point:point,apps:items,appsAt:at)
         sample=updated
+        let previous=events.first?.id
+        updateNotices(updated)
+        if previous != events.first?.id {saveEvents()}
         guard let top=TopApps(updated) else {return}
         recentTops[point.at]=top
         trail.attach(updated)
@@ -317,6 +491,7 @@ final class Monitor: ObservableObject {
         return values.isEmpty ? -1 : values.reduce(0,+)/Double(values.count)
     }
     func saveEvents() {
+        eventVersion &+= 1
         limitsDirty=false
         guard let folder,storageWarning.isEmpty else {return}
         let copy=events
@@ -331,6 +506,24 @@ final class Monitor: ObservableObject {
             do {try store.save(minute,through:end)}
             catch { DispatchQueue.main.async { [weak self] in self?.trailUnavailable=true } }
         }
+    }
+    private func saveTrends() {
+        guard let folder,!trends.unavailable else {return}
+        let snapshot=trends.archive
+        writer.async { [weak self] in
+            do {try snapshot.save(folder)}
+            catch {DispatchQueue.main.async { [weak self] in
+                self?.objectWillChange.send()
+                self?.trends.storageFailed()
+            }}
+        }
+    }
+    func setTrends(_ enabled:Bool) {
+        if let relay {relay(enabled ? "resume":"clear");return}
+        guard !trends.unavailable,enabled != trends.archive.enabled else {return}
+        objectWillChange.send()
+        trends.reset(enabled:enabled)
+        saveTrends()
     }
     func flush(){
         ssd.flush()
@@ -368,40 +561,32 @@ final class Monitor: ObservableObject {
         if events.count > Self.retention { events.removeLast(events.count - Self.retention) }
     }
     func mark(_ label:String){
+        if let relay {relay("mark:"+label);return}
         guard let s=sample else {return}
         record("体感",label,s);saveEvents()
     }
+    var onReading: ((Point,[String],[Notice])->Void)?
     func update(_ s: Sample) {
         busy=false
         let p=s.point,old=sample?.point,now=p.at,previous=events.first?.id
         let gap=old.map{now.timeIntervalSince($0.at)} ?? 0
         if gap>15 || gap<0 {
-            since.removeAll(); fanSince.removeAll(); history.removeAll(); recentTops.removeAll()
+            since.removeAll(); notices=[]; rankedAt=nil; fanSince.removeAll(); history.removeAll(); recentTops.removeAll()
             activeRise=nil
         }
         sample=s
-        if let closed=trail.record(s) {persist(closed)}
+        if let closed=trail.record(s) {
+            persist(closed)
+            if !keepFullDay && trailStore != nil && !trailUnavailable {trail.trimCache()}
+        }
         recentTops[p.at]=TopApps(s)
         history.append(p)
+        comparison.update(history,testing:inspectionActive())
         while let first=history.first,now.timeIntervalSince(first.at)>1800 {
             recentTops[first.at]=nil
             history.removeFirst()
         }
-        var next=[String:Date](),ns=[Notice]()
-        let existing=Set(notices.map(\.id))
-        for a in s.apps where a.id != front && a.id != "脉温验机" {
-            for (kind,high) in [("CPU",a.cpu>=50),("内存",a.mb>=2048)] where high {
-                let key=a.id+"·"+kind,start=since[key] ?? now
-                next[key]=start
-                if now.timeIntervalSince(start)>=29.5 {
-                    let label=a.name+" · "+(kind=="CPU" ? "单核 "+fmt(a.cpu,"%")+" ≈ 占整机 "+CPUScale.system.shareText(a.cpu) : "驻留 "+size(a.mb))
-                    ns.append(.init(id:key,title:label,memory:kind=="内存"))
-                    if !existing.contains(key){record(kind,label,s)}
-                }
-            }
-        }
-        since=next
-        notices=ns.sorted { $0.memory == $1.memory ? $0.title<$1.title : !$0.memory }
+        updateNotices(s)
         var lag=[String]()
         for i in 0..<2 {
             guard i < p.fans.count, p.fans[i].lagging else {fanSince.removeValue(forKey:i);continue}
@@ -413,6 +598,20 @@ final class Monitor: ObservableObject {
             }
         }
         fanWarnings=lag
+        onReading?(p,lag,notices)
+        let outcome=trends.observe(p,testing:inspectionActive())
+        if outcome.save {saveTrends()}
+        if let delta=outcome.alert {
+            if lastHeatNotice.map({now.timeIntervalSince($0)>=3600 || now<$0}) ?? true {
+                lastHeatNotice=now;onTrend?(delta)
+            }
+        }
+        if timer != nil, !inspectionActive(), !ProcessInfo.processInfo.isLowPowerModeEnabled,
+           burst.arm(p,previous:old) {
+            extra?.invalidate()
+            let wake=Timer(timeInterval:2.5,repeats:false){ [weak self] _ in self?.tick() }
+            wake.tolerance=0.1;extra=wake;RunLoop.main.add(wake,forMode:.common)
+        }
         // Retain the hottest snapshot in each rise, including its own synchronized context.
         var revised=false
         if let rise=activeRise,let i=events.firstIndex(where:{$0.id==rise}) {
@@ -434,5 +633,21 @@ final class Monitor: ObservableObject {
             record("系统","热状态 · "+thermalTitles[p.heat],s)
         } else if old == nil && p.heat>=2 {record("系统","热状态 · "+thermalTitles[p.heat],s)}
         if revised || events.first?.id != previous { saveEvents() }
+    }
+}
+
+// Fixed thresholds temporarily increase sampling during a load spike.
+struct BurstPolicy {
+    private var began:Date?,lastArm:Date?
+    mutating func arm(_ p:Point,previous:Point?)->Bool {
+        if let began,p.at<began {self.began=nil;lastArm=nil}
+        let age=began.map{p.at.timeIntervalSince($0)} ?? 1000
+        if age>=600,let previous,(0...12).contains(p.at.timeIntervalSince(previous.at)),
+           (p.cpu>=85 && previous.cpu>=0 && previous.cpu<65 || p.heat>=2 && previous.heat<2 ||
+            p.pressure == .critical && previous.pressure != .critical) {began=p.at}
+        guard let began,p.at.timeIntervalSince(began)<19,
+              (lastArm.map{p.at.timeIntervalSince($0)>=4} ?? true) else{return false}
+        lastArm=p.at
+        return true
     }
 }

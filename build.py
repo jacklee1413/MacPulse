@@ -23,12 +23,12 @@ release = root / "dist"
 if args.app:
     if release.is_symlink() or release.exists():
         parser.error("dist already exists. Move that folder before building another copy.")
-sources = ["Bridge.h", "SSDDevice.m", "SSD.swift", "SSDPane.swift", "sensors.m", "GPUClock.m", "CPUClock.m", "ClockActivity.swift", "CheckEngine.m", "Report.swift", "Inspection.swift",
-           "Monitor.swift", "Language.swift", "Timeline.swift", "HistoryPane.swift", "Pulse.swift", "MenuBar.swift", "build.sh"]
+sources = ["HeatTrail.icns","Bridge.h", "SSDDevice.m", "SSD.swift", "SSDPane.swift", "sensors.m", "GPUClock.m", "CPUClock.m", "ClockActivity.swift", "CheckEngine.m", "Report.swift", "Inspection.swift",
+           "Monitor.swift", "Trends.swift", "Status.swift", "Dashboard.swift", "Optimize.swift", "Viewer.swift", "Performance.swift", "MemoryDetail.swift", "ProcessAdvice.swift", "HealthReport.swift", "Alerts.swift", "Language.swift", "Timeline.swift", "HistoryPane.swift", "Pulse.swift", "MenuBar.swift", "build.sh"]
 if args.compat:
     sources += ["Compatibility.m"]
 if args.tests:
-    sources += ["Checks.swift", "SSDChecks.swift"]
+    sources += ["Checks.swift", "AlertChecks.swift", "TrendChecks.swift", "HealthChecks.swift", "SSDChecks.swift"]
 if args.stage:
     target = args.stage.absolute()
     if (target.is_symlink() or target.exists() or target.parent.resolve() != target.parent
@@ -36,7 +36,7 @@ if args.stage:
             or not target.parent.is_dir() or target.parent.stat().st_uid != os.getuid()
             or target.parent.stat().st_mode & 0o077):
         raise SystemExit("交付位置必须是 /private/tmp 本人私有目录内不存在的新目录")
-with TemporaryDirectory(prefix="MacPulse-test-") as tmp:
+with TemporaryDirectory(prefix="MacPulse-test-", dir="/private/tmp") as tmp:
     # Use the same absolute cache paths as build.sh's $PWD, including on /var symlinks.
     out = Path(tmp).resolve()
     for name in sources:
@@ -45,7 +45,7 @@ with TemporaryDirectory(prefix="MacPulse-test-") as tmp:
     if ('out=脉温.app/Contents' not in script or '[ -L 脉温.app ]' not in script
             or '"$PWD/module-cache"' not in script or '/Applications/' in script):
         raise SystemExit("构建脚本已变化，请先复核输出位置。")
-    env = dict(os.environ, TMPDIR=str(out), CLANG_MODULE_CACHE_PATH=str(out/"clang-cache"))
+    env = dict(os.environ, TMPDIR=str(out), PULSE_BUILD_DIR=str(out), CLANG_MODULE_CACHE_PATH=str(out/"clang-cache"))
     candidates = [Path(preferred)]
     if not os.environ.get("SDKROOT") or str(candidates[0]) == subprocess.check_output(
             ["/usr/bin/xcrun", "--sdk", "macosx", "--show-sdk-path"], text=True).strip():
@@ -90,8 +90,8 @@ with TemporaryDirectory(prefix="MacPulse-test-") as tmp:
     if args.tests:
         run("/usr/bin/swiftc", "-parse-as-library", "-sdk", sdk,
             "-target", "arm64-apple-macos14", "-module-cache-path", str(out/"module-cache"),
-            "-DCHECK", "-import-objc-header", "Bridge.h", "SSD.swift", "SSDPane.swift", "Monitor.swift", "Language.swift", "Timeline.swift", "HistoryPane.swift", "ClockActivity.swift", "Report.swift",
-            "Inspection.swift", "Pulse.swift", "MenuBar.swift", "Checks.swift", "SSDChecks.swift", "ssd.o", "sensors.o", "gpu.o", "cpu.o",
+            "-DCHECK", "-import-objc-header", "Bridge.h", "SSD.swift", "SSDPane.swift", "Monitor.swift", "Trends.swift", "Status.swift", "Dashboard.swift", "Optimize.swift", "Viewer.swift", "Performance.swift", "MemoryDetail.swift", "ProcessAdvice.swift", "HealthReport.swift", "Language.swift", "Timeline.swift", "HistoryPane.swift", "ClockActivity.swift", "Report.swift",
+            "Inspection.swift", "Pulse.swift", "MenuBar.swift", "Alerts.swift", "Checks.swift", "AlertChecks.swift", "TrendChecks.swift", "HealthChecks.swift", "SSDChecks.swift", "ssd.o", "sensors.o", "gpu.o", "cpu.o",
             "-framework", "IOKit", "-framework", "QuartzCore", "-o", "checks")
         run("./checks")
     if args.app:

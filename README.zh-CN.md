@@ -2,17 +2,19 @@
 
 [English](README.md) · **简体中文** · [从源码构建](#start) · [查看 SSD](#ssd) · [实测数据](docs/field-notes.md) · [MIT 许可](LICENSE)
 
-<a href="https://github.com/jacklee1413/MacPulse/releases/download/v2.8.0/HeatTrail-2.8.0-arm64.zip"><img src="assets/install/download-zh.png" width="326" alt="下载脉温 2.8.0 · ZIP"></a>
+[**下载脉温 3.0.10 · Apple 芯片版 ZIP**](https://github.com/jacklee1413/MacPulse/releases/download/v3.0.10/HeatTrail-3.0.10-arm64.zip)
 
 **Apple 芯片 · macOS 14+ · 未经 Apple 公证。** 仅有临时签名，首次打开可能受阻。请先确认来源可信。
 
-[**图文安装指南**](docs/install.zh-CN.md) · [下载 30 秒安装视频](https://github.com/jacklee1413/MacPulse/releases/download/v2.8.0/HeatTrail-2.8.0-install-zh.mp4) · [校验值](https://github.com/jacklee1413/MacPulse/releases/download/v2.8.0/SHA256SUMS.txt) · [Release](https://github.com/jacklee1413/MacPulse/releases/tag/v2.8.0)
+[**图文安装指南**](docs/install.zh-CN.md) · [校验值](https://github.com/jacklee1413/MacPulse/releases/download/v3.0.10/SHA256SUMS.txt) · [Release](https://github.com/jacklee1413/MacPulse/releases/tag/v3.0.10)
 
-[![脉温 2.8.0 模拟界面。回看升温时占用最高的应用，核对内置 SSD 的非安全关机增量。](assets/hero-zh.png)](assets/hero-zh.png)
+**3.0.10 新功能**　单击菜单栏读数，先看散热、内存压力、电池、供电和 SSD 状态。打开「详细数据」查看趋势，或在「优化与对比」里记录调整前的负载，1 分钟或 5 分钟后再对比。下图为模拟数据。
+
+<img src="assets/dashboard-310-zh.png" width="478" alt="脉温 3.0.10 详细数据与温度曲线">
 
 脉温是一款免费的开源 Mac 温度、风扇与降频监测工具，在 Apple 芯片 Mac 的菜单栏运行。风扇安静下来后，你还能查到发热时的温度、应用占用和风扇转速。平时可以看 CPU、GPU 频率与限频信号，也能跟踪内置 SSD 的变化。记录保存在本机，无需订阅。
 
-**2.8.0 预发布版 · 构建 13** · macOS 14 及以上 · 中英文界面 · 目前仅在一台 M5 Pro MacBook Pro 上验证过硬件读数。
+**3.0.10 预发布版 · 构建 27** · macOS 14 及以上 · 中英文界面 · 目前仅在一台 M5 Pro MacBook Pro 上验证过硬件读数。
 
 ## Mac 刚才发烫，哪个应用最忙？
 
@@ -78,14 +80,14 @@ open "dist/脉温.app"
 
 [![双行菜单栏模拟读数，CPU 和 GPU 均温、电池温度与内存使用率](assets/menu.png)](assets/menu.png)
 
-双行菜单栏左侧是 CPU、GPU 均温，右侧是电池温度和内存使用率。电池图标的填充代表电量。**右键或按住 Control 点按**可切换到「精简 · 芯片最高温」。单击展开，点外面或按 Esc 收起，后台继续记录。菜单栏放不下时重新打开「脉温」即可。点底部的「EN」或「中文」切换语言。
+双行菜单栏左侧是 CPU、GPU 均温，右侧是电池温度和内存使用率。电池图标的填充代表电量。**右键或按住 Control 点按**可切换到「精简 · 芯片最高温」。单击展开，点外面或按 Esc 收起，后台继续记录。菜单栏放不下时重新打开「脉温」即可。进入「详细数据」，点底部的「EN」或「中文」切换语言。
 
 <details>
 <summary>构建失败、登录自启和数据位置</summary>
 
 - 构建脚本在临时目录编译并核验本地临时签名。若提示 `dist already exists`，请先保留并移开原有 `dist` 目录。若提示 `No usable SDK`，请检查命令行工具和 SDK。[构建说明](CONTRIBUTING.md#build-notes--构建说明)
 - 需要登录自启时，先将「脉温.app」放到“应用程序”，再勾选「登录自启」。登录时只启动日常监测。
-- 历史、事件和报告位于 `~/Library/Application Support/org.macpulse.monitor/`。`history.sqlite` 保存分钟历史，`events.json` 独立保留最近 240 条事件。两者可能包含应用显示名和占用情况，不记录完整进程路径或命令行。`ssd-shutdowns.json` 包含硬盘标识摘要、计数、时间、系统构建号和事件线索。请勿公开上传这些原件。无需云账户、AI 订阅或常驻管理员服务。
+- 历史、事件和报告位于 `~/Library/Application Support/org.macpulse.monitor/`。`history.sqlite` 保存分钟历史，`events.json` 独立保留最近 240 条事件。两者可能包含应用显示名和占用情况，不记录完整进程路径或命令行。`ssd-shutdowns.json` 包含硬盘标识摘要、计数、时间、系统构建号和事件线索。启用趋势记录后，`trend-days-v1.json` 最多保存 14 天的本机汇总。请勿公开上传这些原件。无需云账户、AI 订阅或常驻管理员服务。
 
 </details>
 

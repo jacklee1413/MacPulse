@@ -1,3 +1,4 @@
+#include <math.h>
 #import <Foundation/Foundation.h>
 #import <IOKit/IOKitLib.h>
 extern CFTypeRef IOHIDEventSystemClientCreate(CFAllocatorRef);
@@ -49,25 +50,40 @@ static void temperatures(PulseData *r){
  r->median=(ts[ts.count/2].doubleValue+ts[(ts.count-1)/2].doubleValue)/2;
 }
 #import <mach/mach.h>
+static host_t metricsHost(void) {
+    static host_t host; static dispatch_once_t once;
+    dispatch_once(&once, ^{host=mach_host_self();});
+    return host;
+}
 double usage(void){
  host_cpu_load_info_data_t c;
  mach_msg_type_number_t n=HOST_CPU_LOAD_INFO_COUNT;
- if(host_statistics(mach_host_self(),HOST_CPU_LOAD_INFO,(host_info_t)&c,&n)!=KERN_SUCCESS)return -1;
+ if(host_statistics(metricsHost(),HOST_CPU_LOAD_INFO,(host_info_t)&c,&n)!=KERN_SUCCESS)return -1;
  static unsigned prev[4];static int ready;
  double total=0,idle=0;
  for(int i=0;i<4;i++){unsigned d=c.cpu_ticks[i]-prev[i];prev[i]=c.cpu_ticks[i];total+=d;if(i==CPU_STATE_IDLE)idle=d;}
  double result=ready&&total?100*(1-idle/total):-1;ready=1;return result;
 }
-double ram(void){
+static PulseMemoryData memorySnapshot(void){
  vm_statistics64_data_t v;mach_msg_type_number_t n=HOST_VM_INFO64_COUNT;
- if(host_statistics64(mach_host_self(),HOST_VM_INFO64,(host_info64_t)&v,&n)!=KERN_SUCCESS)return -1;
- return ((double)v.internal_page_count-v.purgeable_count+v.wire_count+v.compressor_page_count)*vm_page_size/1073741824.;
+ if(host_statistics64(metricsHost(),HOST_VM_INFO64,(host_info64_t)&v,&n)!=KERN_SUCCESS)
+     return (PulseMemoryData){-1,-1,-1};
+ double gibPerPage=vm_page_size/1073741824.;
+ return (PulseMemoryData){fmax(0.,(double)v.internal_page_count-v.purgeable_count)*gibPerPage,
+                          v.wire_count*gibPerPage,v.compressor_page_count*gibPerPage};
 }
+static double usedMemory(PulseMemoryData data){
+ return data.privateGB<0 ? -1 : data.privateGB+data.wiredGB+data.compressedGB;
+}
+double ram(void){return usedMemory(memorySnapshot());}
 
 // Read only. FNum is authoritative. Never turn a connection error into zero RPM.
 static io_connect_t port;
 static double smcValue(const char *key) {
+    // Serial sampling lane. Reuse only the SMC type and byte count; never a value.
+    static struct KeyInfo { uint32_t code,bytes; char tag[5]; } info[128];
     if(!port){
+        memset(info,0,sizeof(info));
         io_service_t s=IOServiceGetMatchingService(kIOMainPortDefault,IOServiceMatching("AppleSMC"));
         if(!s)return -1;
         kern_return_t kr=IOServiceOpen(s,mach_task_self(),0,&port);
@@ -78,19 +94,33 @@ static double smcValue(const char *key) {
     for(int i=0;i<4;i++)in[i]=key[3-i];
     uint32_t n=0;char tag[5]={0};
     // Read metadata (9), then read bytes (5). Both return the 80-byte AppleSMC payload.
-    for(int step=0;step<2;step++){
+    uint32_t code; memcpy(&code,in,4);
+    unsigned slot=(code ^ (code>>8) ^ (code>>16) ^ (code>>24)) & 127;
+    struct KeyInfo *entry=&info[slot];
+    for(unsigned k=0;k<128;k++){
+        entry=&info[(slot+k)&127];
+        if(!entry->bytes || entry->code==code)break;
+    }
+    BOOL cached=entry->bytes && entry->code==code;
+    if(cached){
+        n=entry->bytes; memcpy(tag,entry->tag,5); memcpy(in+28,&n,4);
+    }
+    for(int step=cached?1:0;step<2;step++){
         in[42]=step?5:9;
         size_t len=sizeof(out);memset(out,0,len);
         if(IOConnectCallStructMethod(port,2,in,sizeof(in),out,&len)!=KERN_SUCCESS){
             IOServiceClose(port);port=0;return -1;
         }
-        if(len!=sizeof(out)||out[40]!=0)return -1;
+        if(len!=sizeof(out)||out[40]!=0){if(cached)entry->bytes=0;return -1;}
         if(!step){
             memcpy(&n,out+28,4);
             if(n==0||n>4)return -1;
             for(int i=0;i<4;i++)tag[i]=out[35-i];
             memcpy(in+28,&n,4);
         }
+    }
+    if(!cached){
+        entry->code=code;entry->bytes=n;memcpy(entry->tag,tag,5);
     }
     if(n==1&&!strcmp(tag,"ui8 "))return out[48];
     if(n==2&&!strcmp(tag,"fpe2"))return (out[48]*256+out[49])/4.;
@@ -135,6 +165,18 @@ static void watts(PulseData *r){
         CFMutableDictionaryRef req=CFDictionaryCreateMutableCopy(NULL,0,available);
         CFRelease(available);
         if(!req)return;
+        // Keep only channels consumed below, never the whole registry for each tick.
+        NSMutableArray *wanted=[NSMutableArray array];
+        for(NSDictionary *entry in ((__bridge NSDictionary *)req)[@"IOReportChannels"]){
+            NSString *key=(__bridge NSString *)name((__bridge CFDictionaryRef)entry);
+            if([key isEqual:@"CPU Energy"] || [key isEqual:@"GPU Energy"])[wanted addObject:entry];
+        }
+        if(wanted.count){
+            NSMutableDictionary *selected=[(__bridge NSDictionary *)req mutableCopy];
+            selected[@"IOReportChannels"]=wanted;
+            CFRelease(req);
+            req=(__bridge_retained CFMutableDictionaryRef)selected;
+        }
         sub=subscribe(NULL,req,&channels,0,NULL);CFRelease(req);
     });
     if(!sub||!channels)return;
@@ -213,7 +255,7 @@ PulseData pulseSample(void){
     @autoreleasepool {
         PulseData r={.peak=-1,.median=-1,.rpm1=-1,.rpm2=-1,.target1=-1,.target2=-1,
                      .cpuW=-1,.gpuW=-1,.systemW=-1,.gpu=-1,.fans=-1,.cpuPeak=-1,.gpuPeak=-1,.gpuState=-1};
-        r.cpu=usage();r.ramGB=ram();temperatures(&r);
+        r.cpu=usage();r.memory=memorySnapshot();r.ramGB=usedMemory(r.memory);temperatures(&r);
         r.thermal=(int)NSProcessInfo.processInfo.thermalState;
         int n=(int)smcValue("FNum");r.fans=n>=0&&n<=8?n:-1;
         if(r.fans>0){r.rpm1=smcValue("F0Ac");r.target1=smcValue("F0Tg");}

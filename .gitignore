@@ -20,3 +20,4 @@ powermetrics*
 history.sqlite*
 ssd-shutdowns.json*
 .ssd.lock
+trend-days-v1.json*
